@@ -193,8 +193,12 @@ fn run_loop(
                 match cmd_rx.recv_timeout(wait) {
                     // --- tick fired ---
                     Err(RecvTimeoutError::Timeout) => {
-                        seg.ticks += 1;
-                        elapsed_secs = seg.elapsed_at_start + seg.ticks;
+                        // Coalesce overdue intervals after OS sleep or a long
+                        // deschedule. Replaying every missed tick can monopolize
+                        // Windows and make Pause/Show look frozen after resume.
+                        seg.ticks = elapsed_tick_count(seg.start, Instant::now(), tick_interval)
+                            .max(seg.ticks.saturating_add(1));
+                        elapsed_secs = seg.elapsed_at_start.saturating_add(seg.ticks);
                         let _ = event_tx.send(TimerEvent::Tick { elapsed_secs, total_secs });
 
                         if elapsed_secs >= total_secs {
@@ -250,6 +254,12 @@ fn run_loop(
             Transition::Break => break 'engine,
         }
     }
+}
+
+fn elapsed_tick_count(start: Instant, now: Instant, tick_interval: Duration) -> u32 {
+    let interval_nanos = tick_interval.as_nanos().max(1);
+    let elapsed = now.saturating_duration_since(start).as_nanos() / interval_nanos;
+    elapsed.min(u32::MAX as u128) as u32
 }
 
 // ---------------------------------------------------------------------------
@@ -505,6 +515,13 @@ mod tests {
         handle.send(TimerCommand::Shutdown);
         // Give the thread time to exit gracefully.
         std::thread::sleep(Duration::from_millis(50));
+    }
+
+    #[test]
+    fn overdue_ticks_are_coalesced_to_the_latest_interval() {
+        let start = Instant::now();
+        assert_eq!(elapsed_tick_count(start, start + TICK * 1, TICK), 1);
+        assert_eq!(elapsed_tick_count(start, start + TICK * 250, TICK), 250);
     }
 
     #[test]

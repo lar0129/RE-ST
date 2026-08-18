@@ -1,5 +1,6 @@
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use serde::Serialize;
 use tauri::{
@@ -12,6 +13,12 @@ use crate::tray::{self, TrayState};
 
 const WINDOW_PREFIX: &str = "rest-reminder-";
 const SCHEDULER_TICK: Duration = Duration::from_millis(250);
+const RETRY_DELAY: Duration = Duration::from_secs(5 * 60);
+const SUSPEND_GAP: Duration = Duration::from_secs(2);
+const WINDOW_HEALTH_INTERVAL: Duration = Duration::from_secs(5);
+#[cfg(target_os = "windows")]
+const WINDOWS_DWM_OVERSCAN_PX: i32 = 8;
+static OVERLAY_GENERATION: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Clone, PartialEq)]
 struct ReminderConfig {
@@ -19,7 +26,9 @@ struct ReminderConfig {
     interval_secs: u32,
     duration_secs: u32,
     message: String,
+    font_size_px: u32,
     allow_skip: bool,
+    skip_phrase: String,
     pause_warning_secs: u32,
 }
 
@@ -29,8 +38,10 @@ impl From<&Settings> for ReminderConfig {
             enabled: settings.rest_reminder_enabled,
             interval_secs: settings.rest_reminder_interval_secs.max(1),
             duration_secs: settings.rest_reminder_duration_secs.max(1),
-            message: settings.rest_reminder_message.clone(),
+            message: normalize_message(&settings.rest_reminder_message),
+            font_size_px: settings.rest_reminder_font_size.clamp(16, 160),
             allow_skip: settings.rest_reminder_allow_skip,
+            skip_phrase: normalize_skip_phrase(&settings.rest_reminder_skip_phrase),
             pause_warning_secs: settings.rest_reminder_pause_warning_secs.max(60),
         }
     }
@@ -41,6 +52,7 @@ enum ReminderReason {
     Scheduled,
     Pomodoro,
     Preview,
+    Retry,
 }
 
 impl ReminderReason {
@@ -49,6 +61,7 @@ impl ReminderReason {
             Self::Scheduled => "scheduled",
             Self::Pomodoro => "pomodoro",
             Self::Preview => "preview",
+            Self::Retry => "retry",
         }
     }
 }
@@ -72,7 +85,9 @@ impl PauseReason {
 struct ActiveReminder {
     deadline: Instant,
     message: String,
+    font_size_px: u32,
     allow_skip: bool,
+    skip_phrase: String,
     reason: ReminderReason,
 }
 
@@ -81,7 +96,8 @@ struct SchedulerRuntime {
     config: ReminderConfig,
     pomodoro_active: bool,
     active: Option<ActiveReminder>,
-    next_due: Option<Instant>,
+    next_due: Option<SystemTime>,
+    retry_pending: bool,
     paused_remaining_secs: u32,
     pause_reason: Option<PauseReason>,
     manual_pause_started: Option<Instant>,
@@ -92,13 +108,14 @@ impl SchedulerRuntime {
     fn new(config: ReminderConfig) -> Self {
         let next_due = config
             .enabled
-            .then(|| Instant::now() + Duration::from_secs(config.interval_secs as u64));
+            .then(|| SystemTime::now() + Duration::from_secs(config.interval_secs as u64));
         Self {
             paused_remaining_secs: config.interval_secs,
             config,
             pomodoro_active: false,
             active: None,
             next_due,
+            retry_pending: false,
             pause_reason: None,
             manual_pause_started: None,
             next_warning: None,
@@ -106,21 +123,39 @@ impl SchedulerRuntime {
     }
 
     fn snapshot(&self) -> RestReminderSnapshot {
-        let (active, message, overlay_remaining_secs, allow_skip, reason) = match &self.active {
+        let (
+            active,
+            message,
+            font_size_px,
+            overlay_remaining_secs,
+            allow_skip,
+            skip_phrase,
+            reason,
+        ) = match &self.active {
             Some(active) => (
                 true,
                 active.message.clone(),
-                remaining_secs(active.deadline),
+                active.font_size_px,
+                remaining_instant_secs(active.deadline),
                 active.allow_skip,
+                active.skip_phrase.clone(),
                 active.reason.as_str().to_string(),
             ),
-            None => (false, String::new(), 0, false, String::new()),
+            None => (
+                false,
+                String::new(),
+                self.config.font_size_px,
+                0,
+                false,
+                String::new(),
+                String::new(),
+            ),
         };
 
         let timer_remaining_secs = if !self.config.enabled {
             0
         } else if let Some(deadline) = self.next_due {
-            remaining_secs(deadline)
+            remaining_system_secs(deadline)
         } else {
             self.paused_remaining_secs.min(self.config.interval_secs)
         };
@@ -128,23 +163,30 @@ impl SchedulerRuntime {
         RestReminderSnapshot {
             active,
             message,
+            font_size_px,
             remaining_secs: overlay_remaining_secs,
             allow_skip,
+            skip_phrase,
             reason,
             enabled: self.config.enabled,
             timer_remaining_secs,
-            timer_total_secs: self.config.interval_secs,
+            timer_total_secs: if self.retry_pending {
+                RETRY_DELAY.as_secs() as u32
+            } else {
+                self.config.interval_secs
+            },
             is_paused: self.pause_reason.is_some(),
             pause_reason: self
                 .pause_reason
                 .map(PauseReason::as_str)
                 .unwrap_or_default()
                 .to_string(),
-            next_pause_warning_secs: self.next_warning.map(remaining_secs).unwrap_or(0),
+            next_pause_warning_secs: self.next_warning.map(remaining_instant_secs).unwrap_or(0),
         }
     }
 
     fn reset_schedule(&mut self) {
+        self.retry_pending = false;
         self.paused_remaining_secs = self.config.interval_secs;
         self.manual_pause_started = None;
         self.next_warning = None;
@@ -160,16 +202,21 @@ impl SchedulerRuntime {
             self.pause_reason = None;
         } else {
             self.next_due =
-                Some(Instant::now() + Duration::from_secs(self.config.interval_secs as u64));
+                Some(SystemTime::now() + Duration::from_secs(self.config.interval_secs as u64));
             self.pause_reason = None;
         }
     }
 
     fn pomodoro_started(&mut self) {
         self.pomodoro_active = true;
+        // A skipped forced rest is intentionally not escapable by starting a
+        // Pomodoro. Its five-minute retry remains wall-clock scheduled.
+        if self.retry_pending {
+            return;
+        }
         self.paused_remaining_secs = self
             .next_due
-            .map(remaining_secs)
+            .map(remaining_system_secs)
             .unwrap_or(self.paused_remaining_secs)
             .max(1);
         self.next_due = None;
@@ -180,17 +227,23 @@ impl SchedulerRuntime {
 
     fn pomodoro_stopped(&mut self) {
         self.pomodoro_active = false;
-        self.reset_schedule();
+        if !self.retry_pending && self.active.is_none() {
+            self.reset_schedule();
+        }
     }
 
     fn manual_pause(&mut self) {
-        if !self.config.enabled || self.pomodoro_active || self.active.is_some() {
+        if !self.config.enabled
+            || self.pomodoro_active
+            || self.active.is_some()
+            || self.retry_pending
+        {
             return;
         }
 
         self.paused_remaining_secs = self
             .next_due
-            .map(remaining_secs)
+            .map(remaining_system_secs)
             .unwrap_or(self.paused_remaining_secs)
             .max(1);
         self.next_due = None;
@@ -210,7 +263,7 @@ impl SchedulerRuntime {
         }
 
         self.next_due =
-            Some(Instant::now() + Duration::from_secs(self.paused_remaining_secs.max(1) as u64));
+            Some(SystemTime::now() + Duration::from_secs(self.paused_remaining_secs.max(1) as u64));
         self.pause_reason = None;
         self.manual_pause_started = None;
         self.next_warning = None;
@@ -222,9 +275,11 @@ pub struct RestReminderSnapshot {
     /// Whether the full-screen black overlay is currently visible.
     pub active: bool,
     pub message: String,
+    pub font_size_px: u32,
     /// Remaining seconds for the active black overlay.
     pub remaining_secs: u32,
     pub allow_skip: bool,
+    pub skip_phrase: String,
     pub reason: String,
     /// State of the independent background forced-rest countdown.
     pub enabled: bool,
@@ -242,8 +297,10 @@ impl RestReminderSnapshot {
         Self {
             active: false,
             message: String::new(),
+            font_size_px: config.font_size_px,
             remaining_secs: 0,
             allow_skip: false,
+            skip_phrase: String::new(),
             reason: String::new(),
             enabled: config.enabled,
             timer_remaining_secs: if config.enabled {
@@ -268,7 +325,10 @@ enum ControlMessage {
     Resume,
     Reset,
     Preview,
-    Dismiss,
+    Dismiss {
+        confirmation: String,
+        reply: mpsc::SyncSender<bool>,
+    },
 }
 
 /// Background scheduler for periodic rest reminders.
@@ -331,8 +391,21 @@ impl RestReminderController {
         let _ = self.tx.send(ControlMessage::Preview);
     }
 
-    pub fn dismiss(&self) {
-        let _ = self.tx.send(ControlMessage::Dismiss);
+    pub fn dismiss(&self, confirmation: String) -> bool {
+        let (reply_tx, reply_rx) = mpsc::sync_channel(1);
+        if self
+            .tx
+            .send(ControlMessage::Dismiss {
+                confirmation,
+                reply: reply_tx,
+            })
+            .is_err()
+        {
+            return false;
+        }
+        reply_rx
+            .recv_timeout(Duration::from_secs(1))
+            .unwrap_or(false)
     }
 
     pub fn snapshot(&self) -> RestReminderSnapshot {
@@ -349,6 +422,8 @@ fn run_scheduler(
 ) {
     let mut runtime = SchedulerRuntime::new(initial_config);
     let mut last_published: Option<RestReminderSnapshot> = None;
+    let mut last_loop = Instant::now();
+    let mut last_window_health_check = Instant::now();
 
     loop {
         match rx.recv_timeout(SCHEDULER_TICK) {
@@ -417,15 +492,22 @@ fn run_scheduler(
                     );
                 }
             }
-            Ok(ControlMessage::Dismiss) => {
-                let can_dismiss = runtime
+            Ok(ControlMessage::Dismiss {
+                confirmation,
+                reply,
+            }) => {
+                let accepted = runtime
                     .active
                     .as_ref()
-                    .map(|active| active.allow_skip)
+                    .map(|active| {
+                        active.allow_skip
+                            && skip_confirmation_matches(&active.skip_phrase, &confirmation)
+                    })
                     .unwrap_or(false);
-                if can_dismiss {
+                let _ = reply.send(accepted);
+                if accepted {
                     log::info!("[rest] overlay skipped by user");
-                    finish_active(&app, &mut runtime);
+                    finish_active(&app, &mut runtime, FinishKind::Skipped);
                 }
             }
             Err(mpsc::RecvTimeoutError::Timeout) => {}
@@ -433,6 +515,22 @@ fn run_scheduler(
         }
 
         let now = Instant::now();
+        let loop_gap = now.saturating_duration_since(last_loop);
+        last_loop = now;
+
+        // On desktop platforms the scheduler thread is frozen while the OS is
+        // asleep. Preserve the amount of time the black screen was actually
+        // visible, then rebuild its native windows because WebViews can become
+        // stale across display/power transitions.
+        if loop_gap > SUSPEND_GAP {
+            log::info!("[rest] scheduler resumed after a {loop_gap:?} gap");
+            if let Some(active) = runtime.active.as_mut() {
+                active.deadline += loop_gap;
+                show_overlay_windows(&app);
+                last_window_health_check = now;
+            }
+        }
+
         let expired = runtime
             .active
             .as_ref()
@@ -440,29 +538,46 @@ fn run_scheduler(
             .unwrap_or(false);
         if expired {
             log::info!("[rest] overlay completed");
-            finish_active(&app, &mut runtime);
+            finish_active(&app, &mut runtime, FinishKind::Completed);
         }
 
         if runtime.active.is_none()
             && runtime.config.enabled
-            && !runtime.pomodoro_active
-            && runtime.pause_reason.is_none()
+            && (runtime.retry_pending
+                || (!runtime.pomodoro_active && runtime.pause_reason.is_none()))
             && runtime
                 .next_due
-                .map(|deadline| now >= deadline)
+                .map(|deadline| SystemTime::now() >= deadline)
                 .unwrap_or(false)
         {
-            log::info!("[rest] showing scheduled overlay");
+            let reason = if runtime.retry_pending {
+                log::info!("[rest] showing required five-minute retry overlay");
+                ReminderReason::Retry
+            } else {
+                log::info!("[rest] showing scheduled overlay");
+                ReminderReason::Scheduled
+            };
             runtime.next_due = None;
             let duration_secs = runtime.config.duration_secs;
             let allow_skip = runtime.config.allow_skip;
-            activate(
-                &app,
-                &mut runtime,
-                ReminderReason::Scheduled,
-                duration_secs,
-                allow_skip,
-            );
+            activate(&app, &mut runtime, reason, duration_secs, allow_skip);
+        }
+
+        // Window construction is asynchronous on the GUI thread. If a native
+        // window was lost or creation failed, retry instead of leaving the
+        // scheduler permanently active with no visible black screen.
+        if runtime.active.is_some()
+            && now.saturating_duration_since(last_window_health_check) >= WINDOW_HEALTH_INTERVAL
+        {
+            last_window_health_check = now;
+            let has_overlay = app
+                .webview_windows()
+                .keys()
+                .any(|label| label.starts_with(WINDOW_PREFIX));
+            if !has_overlay {
+                log::warn!("[rest] active overlay has no native windows; rebuilding");
+                show_overlay_windows(&app);
+            }
         }
 
         if runtime.active.is_none()
@@ -497,10 +612,11 @@ fn apply_settings(app: &AppHandle, runtime: &mut SchedulerRuntime, updated: Remi
 
     let old = runtime.config.clone();
     log::info!(
-        "[rest] settings updated enabled={} interval={}s duration={}s skip={} pause_warning={}s",
+        "[rest] settings updated enabled={} interval={}s duration={}s font={}px skip={} pause_warning={}s",
         updated.enabled,
         updated.interval_secs,
         updated.duration_secs,
+        updated.font_size_px,
         updated.allow_skip,
         updated.pause_warning_secs
     );
@@ -552,33 +668,57 @@ fn activate(
     runtime.active = Some(ActiveReminder {
         deadline: Instant::now() + Duration::from_secs(duration_secs.max(1) as u64),
         message: runtime.config.message.clone(),
+        font_size_px: runtime.config.font_size_px,
         allow_skip,
+        skip_phrase: runtime.config.skip_phrase.clone(),
         reason,
     });
     show_overlay_windows(app);
 }
 
-fn finish_active(app: &AppHandle, runtime: &mut SchedulerRuntime) {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FinishKind {
+    Completed,
+    Skipped,
+}
+
+fn finish_active(app: &AppHandle, runtime: &mut SchedulerRuntime, kind: FinishKind) {
     let reason = runtime.active.as_ref().map(|active| active.reason);
     clear_active(app, runtime);
+    apply_finish(runtime, reason, kind);
+}
 
-    match reason {
-        Some(ReminderReason::Scheduled) | Some(ReminderReason::Pomodoro) => {
-            runtime.reset_schedule();
-        }
-        Some(ReminderReason::Preview) => {
+fn apply_finish(runtime: &mut SchedulerRuntime, reason: Option<ReminderReason>, kind: FinishKind) {
+    match (reason, kind) {
+        (Some(ReminderReason::Preview), _) => {
             if runtime
                 .next_due
-                .map(|deadline| Instant::now() >= deadline)
+                .map(|deadline| SystemTime::now() >= deadline)
                 .unwrap_or(false)
             {
                 runtime.next_due = Some(
-                    Instant::now()
+                    SystemTime::now()
                         + Duration::from_secs(runtime.config.interval_secs.max(1) as u64),
                 );
             }
         }
-        None => {}
+        (Some(_), FinishKind::Completed) => {
+            log::info!("[rest] full rest completed; clearing retry requirement");
+            runtime.reset_schedule();
+        }
+        (Some(_), FinishKind::Skipped) => {
+            runtime.retry_pending = true;
+            runtime.paused_remaining_secs = RETRY_DELAY.as_secs() as u32;
+            runtime.pause_reason = None;
+            runtime.manual_pause_started = None;
+            runtime.next_warning = None;
+            runtime.next_due = Some(SystemTime::now() + RETRY_DELAY);
+            log::info!(
+                "[rest] full rest still required; retry scheduled in {}s",
+                RETRY_DELAY.as_secs()
+            );
+        }
+        (None, _) => {}
     }
 }
 
@@ -588,9 +728,47 @@ fn clear_active(app: &AppHandle, runtime: &mut SchedulerRuntime) {
     }
 }
 
-fn remaining_secs(deadline: Instant) -> u32 {
+fn remaining_instant_secs(deadline: Instant) -> u32 {
     let remaining = deadline.saturating_duration_since(Instant::now());
     remaining.as_secs_f64().ceil() as u32
+}
+
+fn remaining_system_secs(deadline: SystemTime) -> u32 {
+    deadline
+        .duration_since(SystemTime::now())
+        .unwrap_or_default()
+        .as_secs_f64()
+        .ceil() as u32
+}
+
+fn normalize_message(message: &str) -> String {
+    let mut lines = message
+        .replace('\r', "")
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .take(2)
+        .map(ToOwned::to_owned)
+        .collect::<Vec<_>>();
+
+    if lines.is_empty() {
+        lines.push("Rest your eyes.".to_string());
+        lines.push("Stand up, stretch, and breathe.".to_string());
+    }
+    lines.join("\n")
+}
+
+fn normalize_skip_phrase(phrase: &str) -> String {
+    let phrase = phrase.trim();
+    if phrase.is_empty() {
+        "我将在5分钟后休息".to_string()
+    } else {
+        phrase.to_string()
+    }
+}
+
+fn skip_confirmation_matches(expected: &str, confirmation: &str) -> bool {
+    !expected.trim().is_empty() && confirmation.trim() == expected.trim()
 }
 
 fn close_existing_windows(app: &AppHandle) {
@@ -610,6 +788,7 @@ fn close_overlay_windows(app: &AppHandle) {
 
 fn show_overlay_windows(app: &AppHandle) {
     let app_handle = app.clone();
+    let generation = OVERLAY_GENERATION.fetch_add(1, Ordering::Relaxed);
     if let Err(error) = app.run_on_main_thread(move || {
         close_existing_windows(&app_handle);
 
@@ -621,7 +800,7 @@ fn show_overlay_windows(app: &AppHandle) {
         if monitors.is_empty() {
             match WebviewWindowBuilder::new(
                 &app_handle,
-                format!("{WINDOW_PREFIX}0"),
+                format!("{WINDOW_PREFIX}{generation}-0"),
                 WebviewUrl::App("rest".into()),
             )
             .title("Pomotroid - Rest")
@@ -641,7 +820,9 @@ fn show_overlay_windows(app: &AppHandle) {
         }
 
         for (index, monitor) in monitors.iter().enumerate() {
-            let label = format!("{WINDOW_PREFIX}{index}");
+            // A unique generation avoids a close/recreate race in Tauri's
+            // window-label registry after display changes or system resume.
+            let label = format!("{WINDOW_PREFIX}{generation}-{index}");
             let builder =
                 WebviewWindowBuilder::new(&app_handle, label, WebviewUrl::App("rest".into()))
                     .title("Pomotroid - Rest")
@@ -657,23 +838,24 @@ fn show_overlay_windows(app: &AppHandle) {
                 Ok(window) => {
                     let position = monitor.position();
                     let size = monitor.size();
-                    let _ = window.set_position(Position::Physical(PhysicalPosition::new(
-                        position.x, position.y,
-                    )));
-                    let _ =
-                        window.set_size(Size::Physical(PhysicalSize::new(size.width, size.height)));
-
-                    // A borderless window sized to the monitor can still retain a tiny
-                    // invisible DWM frame on Windows, which appears as a light seam at
-                    // the top/left edge. Enter native fullscreen only on Windows after
-                    // positioning the hidden window on its target monitor. macOS keeps
-                    // the sized borderless window to avoid creating a separate Space.
                     #[cfg(target_os = "windows")]
-                    if let Err(error) = window.set_fullscreen(true) {
-                        log::warn!(
-                            "[rest] failed to fullscreen overlay on monitor {index}: {error}"
-                        );
-                    }
+                    let (x, y, width, height) = (
+                        position.x.saturating_sub(WINDOWS_DWM_OVERSCAN_PX),
+                        position.y.saturating_sub(WINDOWS_DWM_OVERSCAN_PX),
+                        size.width
+                            .saturating_add((WINDOWS_DWM_OVERSCAN_PX as u32) * 2),
+                        size.height
+                            .saturating_add((WINDOWS_DWM_OVERSCAN_PX as u32) * 2),
+                    );
+                    #[cfg(not(target_os = "windows"))]
+                    let (x, y, width, height) = (position.x, position.y, size.width, size.height);
+
+                    // On Windows, DWM can reserve an invisible resize frame
+                    // around a borderless window. Overscanning each physical
+                    // monitor covers that frame across DPI scales without the race
+                    // and work-area behavior introduced by set_fullscreen().
+                    let _ = window.set_position(Position::Physical(PhysicalPosition::new(x, y)));
+                    let _ = window.set_size(Size::Physical(PhysicalSize::new(width, height)));
                 }
                 Err(error) => {
                     log::error!("[rest] failed to create overlay for monitor {index}: {error}");
@@ -694,8 +876,10 @@ mod tests {
             enabled: true,
             interval_secs: 1200,
             duration_secs: 20,
-            message: "Rest".to_string(),
+            message: "Rest\nNow".to_string(),
+            font_size_px: 64,
             allow_skip: true,
+            skip_phrase: "confirm".to_string(),
             pause_warning_secs: 1200,
         }
     }
@@ -703,7 +887,7 @@ mod tests {
     #[test]
     fn manual_pause_and_resume_preserve_remaining_time() {
         let mut runtime = SchedulerRuntime::new(config());
-        runtime.next_due = Some(Instant::now() + Duration::from_secs(600));
+        runtime.next_due = Some(SystemTime::now() + Duration::from_secs(600));
         runtime.manual_pause();
         assert_eq!(runtime.pause_reason, Some(PauseReason::Manual));
         assert!((599..=600).contains(&runtime.paused_remaining_secs));
@@ -718,7 +902,7 @@ mod tests {
     #[test]
     fn stopping_pomodoro_resets_background_countdown() {
         let mut runtime = SchedulerRuntime::new(config());
-        runtime.next_due = Some(Instant::now() + Duration::from_secs(60));
+        runtime.next_due = Some(SystemTime::now() + Duration::from_secs(60));
         runtime.pomodoro_started();
         assert_eq!(runtime.pause_reason, Some(PauseReason::Pomodoro));
         assert!(runtime.next_due.is_none());
@@ -738,5 +922,88 @@ mod tests {
         assert_eq!(runtime.pause_reason, Some(PauseReason::Pomodoro));
         assert!(runtime.next_warning.is_none());
         assert!(runtime.manual_pause_started.is_none());
+    }
+
+    #[test]
+    fn skipped_rest_retries_in_five_minutes_even_during_pomodoro() {
+        let mut runtime = SchedulerRuntime::new(config());
+        runtime.pomodoro_active = true;
+
+        apply_finish(
+            &mut runtime,
+            Some(ReminderReason::Scheduled),
+            FinishKind::Skipped,
+        );
+
+        assert!(runtime.retry_pending);
+        assert_eq!(runtime.pause_reason, None);
+        assert!((299..=300).contains(&runtime.snapshot().timer_remaining_secs));
+        runtime.pomodoro_started();
+        assert!(runtime.next_due.is_some());
+        assert_eq!(runtime.pause_reason, None);
+    }
+
+    #[test]
+    fn repeated_skip_keeps_retry_required_until_full_completion() {
+        let mut runtime = SchedulerRuntime::new(config());
+        apply_finish(
+            &mut runtime,
+            Some(ReminderReason::Scheduled),
+            FinishKind::Skipped,
+        );
+        apply_finish(
+            &mut runtime,
+            Some(ReminderReason::Retry),
+            FinishKind::Skipped,
+        );
+        assert!(runtime.retry_pending);
+        assert!((299..=300).contains(&runtime.snapshot().timer_remaining_secs));
+
+        apply_finish(
+            &mut runtime,
+            Some(ReminderReason::Retry),
+            FinishKind::Completed,
+        );
+        assert!(!runtime.retry_pending);
+        assert!((1199..=1200).contains(&runtime.snapshot().timer_remaining_secs));
+    }
+
+    #[test]
+    fn preview_does_not_create_or_clear_retry_requirement() {
+        let mut runtime = SchedulerRuntime::new(config());
+        runtime.retry_pending = true;
+        runtime.next_due = Some(SystemTime::now() + RETRY_DELAY);
+        let original_due = runtime.next_due;
+        apply_finish(
+            &mut runtime,
+            Some(ReminderReason::Preview),
+            FinishKind::Skipped,
+        );
+        assert!(runtime.retry_pending);
+        assert_eq!(runtime.next_due, original_due);
+    }
+
+    #[test]
+    fn messages_are_limited_to_two_explicit_lines() {
+        assert_eq!(
+            normalize_message(" first \n second \n third "),
+            "first\nsecond"
+        );
+        assert_eq!(normalize_message("one long line"), "one long line");
+        assert_eq!(
+            normalize_message("\n\r\n"),
+            "Rest your eyes.\nStand up, stretch, and breathe."
+        );
+    }
+
+    #[test]
+    fn skip_confirmation_requires_the_configured_text() {
+        assert!(skip_confirmation_matches(
+            "我将在5分钟后休息",
+            "我将在5分钟后休息"
+        ));
+        assert!(skip_confirmation_matches("confirm", "  confirm  "));
+        assert!(!skip_confirmation_matches("confirm", "Confirm"));
+        assert!(!skip_confirmation_matches("confirm", ""));
     }
 }

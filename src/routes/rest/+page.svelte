@@ -10,8 +10,10 @@
   let reminder = $state<RestReminderState>({
     active: false,
     message: '',
+    font_size_px: 64,
     remaining_secs: 0,
     allow_skip: false,
+    skip_phrase: '',
     reason: '',
     enabled: true,
     timer_remaining_secs: 0,
@@ -22,6 +24,20 @@
   });
   let remaining = $state(0);
   let dismissing = $state(false);
+  let confirmation = $state('');
+  let confirmationRejected = $state(false);
+  let messageElement: HTMLDivElement | undefined = $state();
+  let messageLines = $derived(
+    reminder.message
+      .replace(/\r/g, '')
+      .split('\n')
+      .map((line) => line.trim())
+      .filter(Boolean)
+      .slice(0, 2)
+  );
+  let confirmationMatches = $derived(
+    confirmation.trim() !== '' && confirmation.trim() === reminder.skip_phrase.trim()
+  );
 
   function formatTime(totalSeconds: number): string {
     const minutes = Math.floor(totalSeconds / 60);
@@ -30,23 +46,42 @@
   }
 
   async function dismiss() {
-    if (!reminder.allow_skip || dismissing) return;
+    if (!reminder.allow_skip || !confirmationMatches || dismissing) return;
     dismissing = true;
-    await dismissRestReminder();
+    confirmationRejected = false;
+    try {
+      const accepted = await dismissRestReminder(confirmation);
+      if (accepted) return;
+    } catch {
+      // Let the user retry if IPC is temporarily unavailable after system resume.
+    }
+    if (reminder.active) {
+      dismissing = false;
+      confirmationRejected = true;
+    }
+  }
+
+  function fitMessage() {
+    if (!messageElement) return;
+    const maximum = Math.max(16, reminder.font_size_px || 64);
+    messageElement.style.fontSize = `${maximum}px`;
+    const available = messageElement.clientWidth;
+    const widest = Math.max(
+      1,
+      ...Array.from(messageElement.querySelectorAll<HTMLElement>('.message-line')).map(
+        (line) => line.scrollWidth
+      )
+    );
+    const fitted = Math.max(8, Math.floor(maximum * Math.min(1, available / widest)));
+    messageElement.style.fontSize = `${fitted}px`;
   }
 
   onMount(() => {
     const win = getCurrentWebviewWindow();
     let interval: ReturnType<typeof setInterval> | undefined;
     let deadline = 0;
-
-    const handleKeydown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && reminder.allow_skip) {
-        event.preventDefault();
-        void dismiss();
-      }
-    };
-    document.addEventListener('keydown', handleKeydown);
+    const resizeObserver = new ResizeObserver(fitMessage);
+    if (messageElement) resizeObserver.observe(messageElement);
 
     (async () => {
       try {
@@ -60,6 +95,7 @@
         }
 
         deadline = Date.now() + state.remaining_secs * 1000;
+        requestAnimationFrame(fitMessage);
         await win.show();
         if (win.label.endsWith('0')) await win.setFocus();
 
@@ -73,8 +109,14 @@
 
     return () => {
       if (interval) clearInterval(interval);
-      document.removeEventListener('keydown', handleKeydown);
+      resizeObserver.disconnect();
     };
+  });
+
+  $effect(() => {
+    reminder.message;
+    reminder.font_size_px;
+    requestAnimationFrame(fitMessage);
   });
 </script>
 
@@ -84,11 +126,40 @@
 
 <div class="overlay" role="dialog" aria-modal="true" aria-label={m.rest_overlay_title()}>
   <main>
-    <p class="message">{reminder.message || m.rest_default_message()}</p>
+    <div class="message" bind:this={messageElement} aria-live="polite">
+      {#each messageLines.length ? messageLines : [m.rest_default_message()] as line}
+        <span class="message-line">{line}</span>
+      {/each}
+    </div>
     <div class="countdown" aria-live="polite">{formatTime(remaining)}</div>
     {#if reminder.allow_skip}
-      <button onclick={dismiss} disabled={dismissing}>{m.rest_overlay_skip()}</button>
-      <span class="hint">{m.rest_overlay_skip_hint()}</span>
+      <form
+        class="skip-form"
+        onsubmit={(event) => {
+          event.preventDefault();
+          void dismiss();
+        }}
+      >
+        <label for="skip-confirmation">
+          {m.rest_overlay_skip_prompt({ phrase: reminder.skip_phrase })}
+        </label>
+        <div class="skip-row">
+          <input
+            id="skip-confirmation"
+            type="text"
+            autocomplete="off"
+            spellcheck="false"
+            bind:value={confirmation}
+            oninput={() => (confirmationRejected = false)}
+          />
+          <button type="submit" disabled={dismissing || !confirmationMatches}>
+            {m.rest_overlay_skip()}
+          </button>
+        </div>
+        {#if confirmationRejected}
+          <span class="error" role="alert">{m.rest_overlay_skip_mismatch()}</span>
+        {/if}
+      </form>
     {/if}
   </main>
 </div>
@@ -124,13 +195,18 @@
 
   .message {
     margin: 0;
+    width: 100%;
     max-width: 100%;
-    white-space: pre-wrap;
-    overflow-wrap: anywhere;
-    font-size: clamp(2rem, 5vw, 5rem);
     font-weight: 500;
     line-height: 1.2;
     letter-spacing: -0.02em;
+  }
+
+  .message-line {
+    display: block;
+    overflow: hidden;
+    text-overflow: clip;
+    white-space: nowrap;
   }
 
   .countdown {
@@ -140,14 +216,50 @@
     color: rgba(255, 255, 255, 0.72);
   }
 
+  .skip-form {
+    display: flex;
+    width: min(560px, 100%);
+    flex-direction: column;
+    gap: 10px;
+    align-items: center;
+  }
+
+  .skip-form label {
+    color: rgba(255, 255, 255, 0.58);
+    font-size: 0.86rem;
+  }
+
+  .skip-row {
+    display: flex;
+    width: 100%;
+    gap: 10px;
+  }
+
+  input,
   button {
-    min-width: 140px;
-    padding: 12px 24px;
+    box-sizing: border-box;
     border: 1px solid rgba(255, 255, 255, 0.28);
-    border-radius: 999px;
     background: rgba(255, 255, 255, 0.08);
     color: #fff;
     font: inherit;
+  }
+
+  input {
+    min-width: 0;
+    flex: 1;
+    padding: 12px 16px;
+    border-radius: 8px;
+    outline: none;
+  }
+
+  input:focus {
+    border-color: rgba(255, 255, 255, 0.58);
+  }
+
+  button {
+    min-width: 140px;
+    padding: 12px 24px;
+    border-radius: 999px;
     cursor: pointer;
     transition:
       background 0.15s ease,
@@ -164,9 +276,19 @@
     cursor: default;
   }
 
-  .hint {
-    margin-top: -18px;
-    color: rgba(255, 255, 255, 0.38);
+  .error {
+    color: #ff9a9a;
     font-size: 0.78rem;
+  }
+
+  @media (max-width: 520px) {
+    main {
+      width: min(900px, calc(100vw - 32px));
+      gap: 20px;
+    }
+
+    .skip-row {
+      flex-direction: column;
+    }
   }
 </style>

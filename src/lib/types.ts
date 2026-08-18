@@ -60,16 +60,20 @@ export interface Settings {
   rest_reminder_interval_secs: number;
   rest_reminder_duration_secs: number;
   rest_reminder_message: string;
+  rest_reminder_font_size: number;
   rest_reminder_allow_skip: boolean;
+  rest_reminder_skip_phrase: string;
   rest_reminder_pause_warning_secs: number;
 }
 
 export interface RestReminderState {
   active: boolean;
   message: string;
+  font_size_px: number;
   remaining_secs: number;
   allow_skip: boolean;
-  reason: 'scheduled' | 'pomodoro' | 'preview' | '';
+  skip_phrase: string;
+  reason: 'scheduled' | 'pomodoro' | 'preview' | 'retry' | '';
   enabled: boolean;
   timer_remaining_secs: number;
   timer_total_secs: number;

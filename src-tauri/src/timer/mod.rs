@@ -126,17 +126,18 @@ impl TimerController {
 
     /// Toggle: start a fresh timer if idle, resume if paused, pause if running.
     pub fn toggle(&self) {
-        let s = self.shared.lock().unwrap();
-        if s.is_running {
-            log::info!("[timer] pause");
-            self.engine.send(TimerCommand::Pause);
-        } else if s.elapsed_secs > 0 {
-            log::info!("[timer] resume");
-            self.engine.send(TimerCommand::Resume);
-        } else {
-            log::info!("[timer] start");
-            self.engine.send(TimerCommand::Start);
-        }
+        let command = {
+            let s = self.shared.lock().unwrap();
+            if s.is_running {
+                TimerCommand::Pause
+            } else if s.elapsed_secs > 0 {
+                TimerCommand::Resume
+            } else {
+                TimerCommand::Start
+            }
+        };
+        log::info!("[timer] toggle -> {command:?}");
+        self.engine.send(command);
     }
 
     pub fn reset(&self) {

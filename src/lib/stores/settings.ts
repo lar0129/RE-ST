@@ -46,8 +46,10 @@ const defaults: Settings = {
   rest_reminder_enabled: true,
   rest_reminder_interval_secs: 3600,
   rest_reminder_duration_secs: 20,
-  rest_reminder_message: 'Rest your eyes. Stand up, stretch, and breathe.',
+  rest_reminder_message: 'Rest your eyes.\nStand up, stretch, and breathe.',
+  rest_reminder_font_size: 64,
   rest_reminder_allow_skip: true,
+  rest_reminder_skip_phrase: '我将在5分钟后休息',
   rest_reminder_pause_warning_secs: 1200,
 };
 

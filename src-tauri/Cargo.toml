@@ -47,3 +47,6 @@ tokio-tungstenite = "0.29"
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
 raw-window-handle = "0.6"
+
+[target.'cfg(target_os = "windows")'.dependencies]
+tauri-plugin-single-instance = "2"

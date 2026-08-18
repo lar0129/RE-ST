@@ -40,15 +40,15 @@
 
   let { isCompact = false, uiScale = 1 }: Props = $props();
   let activeView = $state<TimerView>('pomodoro');
+  let timerTogglePending = $state(false);
+  let timerToggleFallback: ReturnType<typeof setTimeout> | undefined;
   let timer = $derived($timerState);
   let rest = $derived($restReminderState);
   let pomodoroRemaining = $derived(Math.max(0, timer.total_secs - timer.elapsed_secs));
   let activeRemaining = $derived(
     activeView === 'pomodoro' ? pomodoroRemaining : rest.timer_remaining_secs
   );
-  let activeTotal = $derived(
-    activeView === 'pomodoro' ? timer.total_secs : rest.timer_total_secs
-  );
+  let activeTotal = $derived(activeView === 'pomodoro' ? timer.total_secs : rest.timer_total_secs);
   let activeElapsed = $derived(Math.max(0, activeTotal - activeRemaining));
   let activeColor = $derived(
     activeView === 'pomodoro' ? roundColor(timer.round_type) : 'var(--color-short-round)'
@@ -96,6 +96,50 @@
     }
   }
 
+  function settleTimerToggle() {
+    timerTogglePending = false;
+    if (timerToggleFallback) {
+      clearTimeout(timerToggleFallback);
+      timerToggleFallback = undefined;
+    }
+  }
+
+  async function requestTimerToggle() {
+    if (timerTogglePending) return;
+    timerTogglePending = true;
+
+    // Reflect the requested state immediately. The authoritative backend event
+    // follows and reconciles elapsed time; this removes the visible Windows IPC
+    // hesitation without allowing duplicate commands from repeated clicks.
+    timerState.update((current) => ({
+      ...current,
+      is_running: !current.is_running,
+      is_paused: current.is_running,
+    }));
+
+    timerToggleFallback = setTimeout(async () => {
+      try {
+        timerState.set(await getTimerState());
+      } catch {
+        // The next backend event can still reconcile state after a transient IPC failure.
+      } finally {
+        settleTimerToggle();
+      }
+    }, 1500);
+
+    try {
+      await timerToggle();
+    } catch {
+      try {
+        timerState.set(await getTimerState());
+      } catch {
+        // Keep the control usable even if both IPC calls fail during OS resume.
+      } finally {
+        settleTimerToggle();
+      }
+    }
+  }
+
   onMount(() => {
     const cleanups: UnlistenFn[] = [];
 
@@ -109,6 +153,7 @@
 
       cleanups.push(
         await onTimerTick(({ elapsed_secs, total_secs }) => {
+          settleTimerToggle();
           timerState.update((current) => ({
             ...current,
             elapsed_secs,
@@ -118,6 +163,7 @@
           }));
         }),
         await onTimerPaused(({ elapsed_secs }) => {
+          settleTimerToggle();
           timerState.update((current) => ({
             ...current,
             elapsed_secs,
@@ -126,6 +172,7 @@
           }));
         }),
         await onTimerResumed(({ elapsed_secs }) => {
+          settleTimerToggle();
           timerState.update((current) => ({
             ...current,
             elapsed_secs,
@@ -134,6 +181,7 @@
           }));
         }),
         await onRoundChange((snapshot) => {
+          settleTimerToggle();
           timerState.set(snapshot);
           if ($settings.notifications_enabled) {
             let title: string;
@@ -172,6 +220,7 @@
 
     return () => {
       for (const unlisten of cleanups) unlisten();
+      settleTimerToggle();
     };
   });
 </script>
@@ -195,7 +244,9 @@
         onclick={() => (activeView = 'rest')}
       >
         <span class="view-name">{m.rest_tab_background()}</span>
-        <span class="view-time">{rest.enabled ? formatTime(rest.timer_remaining_secs) : '--:--'}</span>
+        <span class="view-time"
+          >{rest.enabled ? formatTime(rest.timer_remaining_secs) : '--:--'}</span
+        >
       </button>
     </div>
 
@@ -237,7 +288,9 @@
 
           <button
             class="play-pause"
-            onclick={timerToggle}
+            onclick={requestTimerToggle}
+            disabled={timerTogglePending}
+            aria-busy={timerTogglePending}
             aria-label={timer.is_running ? 'Pause' : 'Play'}
           >
             {#key timer.is_running}
@@ -284,7 +337,12 @@
                     stroke-width="2"
                     stroke-linecap="round"
                   />
-                  <path d="M4 4v5h5" stroke="currentColor" stroke-width="2" stroke-linecap="round" />
+                  <path
+                    d="M4 4v5h5"
+                    stroke="currentColor"
+                    stroke-width="2"
+                    stroke-linecap="round"
+                  />
                 </svg>
               </button>
             </Tooltip>
@@ -298,7 +356,9 @@
                 class="play-pause rest-action"
                 onclick={toggleRestTimer}
                 disabled={restControlsDisabled}
-                aria-label={rest.pause_reason === 'manual' ? 'Resume forced rest' : 'Pause forced rest'}
+                aria-label={rest.pause_reason === 'manual'
+                  ? 'Resume forced rest'
+                  : 'Pause forced rest'}
               >
                 {#if rest.pause_reason === 'manual'}
                   <svg width="18" height="18" viewBox="0 0 24 24" style="overflow: visible;">

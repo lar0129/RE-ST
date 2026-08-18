@@ -399,8 +399,8 @@ pub fn create_tray(app: &AppHandle, state: &Arc<TrayState>) {
                         }
                         TrayWindowAction::Restore => {
                             log::debug!("[tray] left-click → show");
-                            let _ = window.show();
                             let _ = window.unminimize();
+                            let _ = window.show();
                             let _ = window.set_focus();
                         }
                     }
@@ -426,8 +426,8 @@ pub fn create_tray(app: &AppHandle, state: &Arc<TrayState>) {
             "show" => {
                 log::info!("[tray] show");
                 if let Some(window) = app.get_webview_window("main") {
-                    let _ = window.show();
                     let _ = window.unminimize();
+                    let _ = window.show();
                     let _ = window.set_focus();
                 }
             }

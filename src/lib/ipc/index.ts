@@ -26,7 +26,8 @@ export const getTimerState = () => invoke<TimerState>('timer_get_state');
 // --- Rest reminder commands ---
 
 export const getRestReminderState = () => invoke<RestReminderState>('rest_reminder_get_state');
-export const dismissRestReminder = () => invoke<void>('rest_reminder_dismiss');
+export const dismissRestReminder = (confirmation: string) =>
+  invoke<boolean>('rest_reminder_dismiss', { confirmation });
 export const previewRestReminder = () => invoke<void>('rest_reminder_preview');
 export const pauseRestReminder = () => invoke<void>('rest_reminder_pause');
 export const resumeRestReminder = () => invoke<void>('rest_reminder_resume');

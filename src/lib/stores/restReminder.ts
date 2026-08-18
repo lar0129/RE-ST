@@ -4,8 +4,10 @@ import type { RestReminderState } from '$lib/types';
 const initial: RestReminderState = {
   active: false,
   message: '',
+  font_size_px: 64,
   remaining_secs: 0,
   allow_skip: false,
+  skip_phrase: '',
   reason: '',
   enabled: true,
   timer_remaining_secs: 60 * 60,

@@ -65,8 +65,12 @@ pub struct Settings {
     pub rest_reminder_duration_secs: u32,
     /// User-defined text displayed on the black rest overlay.
     pub rest_reminder_message: String,
-    /// Whether the overlay exposes a skip button and Escape shortcut.
+    /// Maximum message font size in physical-independent CSS pixels.
+    pub rest_reminder_font_size: u32,
+    /// Whether the overlay exposes the typed-confirmation skip form.
     pub rest_reminder_allow_skip: bool,
+    /// Exact confirmation text required before a forced rest can be skipped.
+    pub rest_reminder_skip_phrase: String,
     /// Repeated warning interval while the forced-rest timer is manually paused.
     pub rest_reminder_pause_warning_secs: u32,
     /// Last known window X coordinate (physical pixels). `None` = use OS default.
@@ -135,8 +139,10 @@ impl Default for Settings {
             rest_reminder_enabled: true,
             rest_reminder_interval_secs: 60 * 60,
             rest_reminder_duration_secs: 20,
-            rest_reminder_message: "Rest your eyes. Stand up, stretch, and breathe.".to_string(),
+            rest_reminder_message: "Rest your eyes.\nStand up, stretch, and breathe.".to_string(),
+            rest_reminder_font_size: 64,
             rest_reminder_allow_skip: true,
+            rest_reminder_skip_phrase: "我将在5分钟后休息".to_string(),
             rest_reminder_pause_warning_secs: 20 * 60,
             window_x: None,
             window_y: None,
@@ -280,11 +286,22 @@ pub fn load(conn: &Connection) -> Result<Settings> {
             .get("rest_reminder_message")
             .cloned()
             .unwrap_or(d.rest_reminder_message),
+        rest_reminder_font_size: parse_u32(
+            &map,
+            "rest_reminder_font_size",
+            d.rest_reminder_font_size,
+        )
+        .clamp(16, 160),
         rest_reminder_allow_skip: parse_bool(
             &map,
             "rest_reminder_allow_skip",
             d.rest_reminder_allow_skip,
         ),
+        rest_reminder_skip_phrase: map
+            .get("rest_reminder_skip_phrase")
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty())
+            .unwrap_or(d.rest_reminder_skip_phrase),
         rest_reminder_pause_warning_secs: parse_u32(
             &map,
             "rest_reminder_pause_warning_secs",
@@ -391,7 +408,9 @@ mod tests {
         assert!(s.rest_reminder_enabled);
         assert_eq!(s.rest_reminder_interval_secs, 60 * 60);
         assert_eq!(s.rest_reminder_duration_secs, 20);
+        assert_eq!(s.rest_reminder_font_size, 64);
         assert!(s.rest_reminder_allow_skip);
+        assert_eq!(s.rest_reminder_skip_phrase, "我将在5分钟后休息");
         assert_eq!(s.rest_reminder_pause_warning_secs, 20 * 60);
     }
 

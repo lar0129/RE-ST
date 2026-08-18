@@ -67,8 +67,11 @@ pub fn rest_reminder_get_state(
 }
 
 #[tauri::command]
-pub fn rest_reminder_dismiss(rest_reminder: State<'_, Arc<RestReminderController>>) {
-    rest_reminder.dismiss();
+pub fn rest_reminder_dismiss(
+    confirmation: String,
+    rest_reminder: State<'_, Arc<RestReminderController>>,
+) -> bool {
+    rest_reminder.dismiss(confirmation)
 }
 
 #[tauri::command]
@@ -431,6 +434,7 @@ pub fn window_set_visibility(visible: bool, app: AppHandle) -> Result<(), String
         .get_webview_window("main")
         .ok_or_else(|| "main window not found".to_string())?;
     if visible {
+        window.unminimize().map_err(|e| e.to_string())?;
         window.show().map_err(|e| e.to_string())?;
         window.set_focus().map_err(|e| e.to_string())?;
     } else {

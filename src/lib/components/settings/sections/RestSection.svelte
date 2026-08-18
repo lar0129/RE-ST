@@ -4,11 +4,17 @@
   import SettingsToggle from '$lib/components/settings/SettingsToggle.svelte';
   import * as m from '$paraglide/messages.js';
 
-  let message = $state($settings.rest_reminder_message);
+  const DEFAULT_SKIP_PHRASE = '我将在5分钟后休息';
+  let messageLine1 = $state('');
+  let messageLine2 = $state('');
+  let skipPhrase = $state($settings.rest_reminder_skip_phrase);
   let previewing = $state(false);
 
   $effect(() => {
-    message = $settings.rest_reminder_message;
+    const lines = $settings.rest_reminder_message.replace(/\r/g, '').split('\n').slice(0, 2);
+    messageLine1 = lines[0] ?? '';
+    messageLine2 = lines[1] ?? '';
+    skipPhrase = $settings.rest_reminder_skip_phrase;
   });
 
   async function toggle(key: string, current: boolean) {
@@ -23,10 +29,22 @@
   }
 
   async function saveMessage() {
-    const value = message.trim() || m.rest_default_message();
-    message = value;
+    const clean = (value: string) => value.replace(/[\r\n]+/g, ' ').trim();
+    const lines = [clean(messageLine1), clean(messageLine2)].filter(Boolean);
+    const value = lines.join('\n') || m.rest_default_message();
+    const savedLines = value.split('\n').slice(0, 2);
+    messageLine1 = savedLines[0] ?? '';
+    messageLine2 = savedLines[1] ?? '';
     if (value === $settings.rest_reminder_message) return;
     const updated = await setSetting('rest_reminder_message', value);
+    settings.set(updated);
+  }
+
+  async function saveSkipPhrase() {
+    const value = skipPhrase.replace(/[\r\n]+/g, ' ').trim() || DEFAULT_SKIP_PHRASE;
+    skipPhrase = value;
+    if (value === $settings.rest_reminder_skip_phrase) return;
+    const updated = await setSetting('rest_reminder_skip_phrase', value);
     settings.set(updated);
   }
 
@@ -130,20 +148,73 @@
   <div class="group-heading">{m.rest_group_overlay()}</div>
 
   <div class="message-row" class:disabled={!$settings.rest_reminder_enabled}>
-    <label for="rest-message" class="label">{m.rest_message()}</label>
+    <span class="label">{m.rest_message()}</span>
     <span class="desc">{m.rest_message_desc()}</span>
-    <textarea
-      id="rest-message"
-      maxlength="240"
-      bind:value={message}
-      onblur={saveMessage}
+    <label class="line-field" for="rest-message-line-1">
+      <span>{m.rest_message_line_1()}</span>
+      <input
+        id="rest-message-line-1"
+        class="text-input"
+        type="text"
+        maxlength="120"
+        bind:value={messageLine1}
+        onblur={saveMessage}
+      />
+    </label>
+    <label class="line-field" for="rest-message-line-2">
+      <span>{m.rest_message_line_2()}</span>
+      <input
+        id="rest-message-line-2"
+        class="text-input"
+        type="text"
+        maxlength="120"
+        bind:value={messageLine2}
+        onblur={saveMessage}
+      />
+    </label>
+  </div>
+
+  <label class="field-row" class:disabled={!$settings.rest_reminder_enabled}>
+    <span class="field-meta">
+      <span class="label">{m.rest_font_size()}</span>
+      <span class="desc">{m.rest_font_size_desc()}</span>
+    </span>
+    <span class="number-control">
+      <input
+        type="number"
+        min="16"
+        max="160"
+        value={$settings.rest_reminder_font_size}
+        onchange={(event) =>
+          saveNumber(
+            'rest_reminder_font_size',
+            (event.currentTarget as HTMLInputElement).valueAsNumber,
+            16,
+            160
+          )}
+      />
+      <span>px</span>
+    </span>
+  </label>
+
+  <div class="message-row" class:disabled={!$settings.rest_reminder_enabled}>
+    <label for="rest-skip-phrase" class="label">{m.rest_skip_phrase()}</label>
+    <span class="desc">{m.rest_skip_phrase_desc()}</span>
+    <input
+      id="rest-skip-phrase"
+      class="text-input"
+      type="text"
+      maxlength="120"
+      bind:value={skipPhrase}
+      onblur={saveSkipPhrase}
       onkeydown={(event) => {
-        if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) {
+        if (event.key === 'Enter') {
           event.preventDefault();
-          void saveMessage();
-          (event.currentTarget as HTMLTextAreaElement).blur();
+          void saveSkipPhrase();
+          (event.currentTarget as HTMLInputElement).blur();
         }
-      }}></textarea>
+      }}
+    />
   </div>
 
   <SettingsToggle
@@ -223,8 +294,7 @@
     font-size: 0.72rem;
   }
 
-  input,
-  textarea {
+  input {
     border: 1px solid color-mix(in oklch, var(--color-foreground) 20%, transparent);
     border-radius: 4px;
     outline: none;
@@ -248,16 +318,24 @@
     border-bottom: 1px solid var(--color-separator);
   }
 
-  textarea {
-    min-height: 84px;
+  .line-field {
+    display: grid;
+    grid-template-columns: 52px minmax(0, 1fr);
+    align-items: center;
+    gap: 8px;
     margin-top: 6px;
-    padding: 9px 10px;
-    resize: vertical;
-    line-height: 1.45;
+    color: var(--color-foreground-darker, var(--color-foreground));
+    font-size: 0.72rem;
   }
 
-  input:focus,
-  textarea:focus {
+  input.text-input {
+    box-sizing: border-box;
+    width: 100%;
+    padding: 7px 9px;
+    text-align: left;
+  }
+
+  input:focus {
     border-color: color-mix(in oklch, var(--color-foreground) 42%, transparent);
   }
 
