@@ -1,11 +1,10 @@
-<div align="center">
-  <img alt="Pomotroid" src=".github/images/pomotroid-title.png" width="800px">
-</div>
-<div align="center">
-  <img alt="Pomotroid in action" src=".github/images/pomotroid-screens.png" width="800px">
-</div>
+# RE:ST
 
-<p align="center">Simple and visually-pleasing Pomodoro timer.</p>
+A dual-clock Pomotroid fork for focused work and mandatory screen breaks.
+
+RE:ST opens with both clocks visible. During a break, a slow star field surrounds a dark reading area on each display. Enable Reduce Motion in your system settings for a still background.
+
+Download the latest successful builds from [Windows Actions](https://github.com/lar0129/pomotroid-mandatory-rest/actions/workflows/build.yml) or [macOS Actions](https://github.com/lar0129/pomotroid-mandatory-rest/actions/workflows/build-macos.yml). Each archive includes an [optional one-hour restart script](scripts/WATCHDOG.md). The installed application keeps its Pomotroid name and data directory.
 
 ---
 
@@ -20,7 +19,7 @@
 
 ## Overview
 
-Pomotroid is a simple and configurable Pomodoro timer. It aims to provide a visually-pleasing and reliable way to track productivity using the Pomodoro Technique.
+RE:ST builds on [Pomotroid](https://github.com/Splode/pomotroid), a configurable Pomodoro timer.
 
 Built with [Tauri 2](https://tauri.app), [Rust](https://www.rust-lang.org), and [Svelte 5](https://svelte.dev).
 
@@ -63,7 +62,7 @@ See [THEMES.md](./THEMES.md) for the full theme list and instructions on creatin
 
 ### Download
 
-Download the latest release from the [releases](https://github.com/Splode/pomotroid/releases) page.
+Open [Windows builds](https://github.com/lar0129/pomotroid-mandatory-rest/actions/workflows/build.yml) or [macOS builds](https://github.com/lar0129/pomotroid-mandatory-rest/actions/workflows/build-macos.yml), select a successful run, then download its archive under **Artifacts**. Sign in to GitHub to download. The package manager instructions below install upstream Pomotroid.
 
 Available for **Windows** (installer + standalone exe), **macOS** (universal DMG), and **Linux** (`.deb` + AppImage).
 
