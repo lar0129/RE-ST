@@ -1,3 +1,5 @@
+<img src="static/mark.svg" width="88" alt="RE:ST">
+
 # RE:ST
 
 A dual-clock Pomotroid fork for focused work and mandatory screen breaks.
