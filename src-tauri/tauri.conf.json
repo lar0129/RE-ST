@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Pomotroid",
+  "productName": "RE-ST",
   "version": "1.7.1",
   "identifier": "com.splode.pomotroid",
   "build": {
@@ -12,7 +12,7 @@
   "app": {
     "windows": [
       {
-        "title": "Pomotroid",
+        "title": "RE:ST",
         "width": 360,
         "height": 478,
         "minWidth": 240,
@@ -52,7 +52,7 @@
     "category": "Utility",
     "copyright": "Copyright © 2017–2026 Christopher Murphy (Splode). MIT License.",
     "shortDescription": "A beautiful Pomodoro timer",
-    "longDescription": "Pomotroid is a simple, configurable and visually pleasing Pomodoro timer. Keep track of your work sessions and take breaks with a clean, themeable interface.",
+    "longDescription": "RE:ST is a dual-clock Pomodoro timer with mandatory screen breaks. Keep track of your work sessions and take breaks with a clean, themeable interface.",
     "linux": {
       "deb": {
         "depends": []

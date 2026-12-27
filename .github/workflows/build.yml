@@ -62,25 +62,25 @@ jobs:
           New-Item -ItemType Directory -Force -Path dist | Out-Null
 
           $portable = Get-Item 'src-tauri/target/release/pomotroid.exe'
-          Copy-Item $portable.FullName 'dist/Mandatory-Rest-portable.exe'
+          Copy-Item $portable.FullName 'dist/RE-ST-portable.exe'
 
           $installer = Get-ChildItem 'src-tauri/target/release/bundle/nsis/*-setup.exe' |
             Select-Object -First 1
           if (-not $installer) {
             throw 'NSIS installer was not generated.'
           }
-          Copy-Item $installer.FullName 'dist/Mandatory-Rest-setup.exe'
+          Copy-Item $installer.FullName 'dist/RE-ST-setup.exe'
           Copy-Item scripts/watchdog.ps1,scripts/WATCHDOG.md dist
 
-          Get-FileHash 'dist/Mandatory-Rest-portable.exe' -Algorithm SHA256 |
+          Get-FileHash 'dist/RE-ST-portable.exe' -Algorithm SHA256 |
             Format-List | Out-File 'dist/SHA256SUMS.txt'
-          Get-FileHash 'dist/Mandatory-Rest-setup.exe' -Algorithm SHA256 |
+          Get-FileHash 'dist/RE-ST-setup.exe' -Algorithm SHA256 |
             Format-List | Out-File 'dist/SHA256SUMS.txt' -Append
 
       - name: Upload Windows EXE files
         uses: actions/upload-artifact@v4
         with:
-          name: mandatory-rest-windows-x64-${{ github.run_number }}
+          name: re-st-windows-x64-${{ github.run_number }}
           path: dist/*
           if-no-files-found: error
           retention-days: 30
@@ -88,10 +88,10 @@ jobs:
       - name: Write build summary
         shell: pwsh
         run: |
-          Add-Content $env:GITHUB_STEP_SUMMARY '## Mandatory Rest Windows build'
+          Add-Content $env:GITHUB_STEP_SUMMARY '## RE:ST Windows build'
           Add-Content $env:GITHUB_STEP_SUMMARY ''
-          Add-Content $env:GITHUB_STEP_SUMMARY '- `Mandatory-Rest-setup.exe`: installer'
-          Add-Content $env:GITHUB_STEP_SUMMARY '- `Mandatory-Rest-portable.exe`: portable executable'
+          Add-Content $env:GITHUB_STEP_SUMMARY '- `RE-ST-setup.exe`: installer'
+          Add-Content $env:GITHUB_STEP_SUMMARY '- `RE-ST-portable.exe`: portable executable'
           Add-Content $env:GITHUB_STEP_SUMMARY ''
           if ('${{ steps.rust-tests.outcome }}' -ne 'success') {
             Add-Content $env:GITHUB_STEP_SUMMARY '> [!WARNING]'

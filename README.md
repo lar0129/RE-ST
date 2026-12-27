@@ -4,7 +4,7 @@ A dual-clock Pomotroid fork for focused work and mandatory screen breaks.
 
 RE:ST opens with both clocks visible. During a break, a slow star field surrounds a dark reading area on each display. Enable Reduce Motion in your system settings for a still background.
 
-Download the latest successful builds from [Windows Actions](https://github.com/lar0129/pomotroid-mandatory-rest/actions/workflows/build.yml) or [macOS Actions](https://github.com/lar0129/pomotroid-mandatory-rest/actions/workflows/build-macos.yml). Each archive includes an [optional one-hour restart script](scripts/WATCHDOG.md). The installed application keeps its Pomotroid name and data directory.
+Download the latest successful builds from [Windows Actions](https://github.com/lar0129/RE-ST/actions/workflows/build.yml) or [macOS Actions](https://github.com/lar0129/RE-ST/actions/workflows/build-macos.yml). Each archive includes an [optional one-hour restart script](scripts/WATCHDOG.md). RE:ST uses RE-ST for file names and keeps the original Pomotroid settings and session history.
 
 ---
 
@@ -35,7 +35,7 @@ Built with [Tauri 2](https://tauri.app), [Rust](https://www.rust-lang.org), and 
 - **Custom audio** — replace the built-in alert sounds with your own files
 - **Tick sounds** — optional ticking during work and break rounds, independently toggleable
 - **Dynamic tray icon** — progress arc updates in real time; reflects round type and pause state
-- **Minimise / close to tray** — keep Pomotroid running in the background
+- **Minimise / close to tray** — keep RE:ST running in the background
 - **Desktop notifications** — native OS alerts on round transitions
 - **Compact mode** — a minimal set of controls appears when the window is resized small
 - **Always on top** — optionally keep the timer above other windows
@@ -44,17 +44,17 @@ Built with [Tauri 2](https://tauri.app), [Rust](https://www.rust-lang.org), and 
 
 ## Statistics
 
-Pomotroid tracks every completed session and surfaces the data across three views: a daily summary with an hourly breakdown, a weekly bar chart with streak tracking, and an all-time 52-week heatmap.
+RE:ST tracks every completed session and surfaces the data across three views: a daily summary with an hourly breakdown, a weekly bar chart with streak tracking, and an all-time 52-week heatmap.
 
 <div align="center">
-  <img alt="Pomotroid statistics window" src=".github/images/pomotroid-stats.png" width="800px">
+  <img alt="RE:ST statistics window" src=".github/images/pomotroid-stats.png" width="800px">
 </div>
 
 ## Themes
 
-Pomotroid ships with 38 themes and supports fully custom themes with live hot-reload.
+RE:ST ships with 38 themes and supports fully custom themes with live hot-reload.
 
-![Screenshots of Pomotroid using various themes](.github/images/pomotroid-themes-preview.png)
+![Screenshots of RE:ST using various themes](.github/images/pomotroid-themes-preview.png)
 
 See [THEMES.md](./THEMES.md) for the full theme list and instructions on creating your own.
 
@@ -62,11 +62,11 @@ See [THEMES.md](./THEMES.md) for the full theme list and instructions on creatin
 
 ### Download
 
-Open [Windows builds](https://github.com/lar0129/pomotroid-mandatory-rest/actions/workflows/build.yml) or [macOS builds](https://github.com/lar0129/pomotroid-mandatory-rest/actions/workflows/build-macos.yml), select a successful run, then download its archive under **Artifacts**. Sign in to GitHub to download. The package manager instructions below install upstream Pomotroid.
+Open [Windows builds](https://github.com/lar0129/RE-ST/actions/workflows/build.yml) or [macOS builds](https://github.com/lar0129/RE-ST/actions/workflows/build-macos.yml), select a successful run, then download its archive under **Artifacts**. Sign in to GitHub to download. The package manager instructions below install upstream Pomotroid.
 
 Available for **Windows** (installer + standalone exe), **macOS** (universal DMG), and **Linux** (`.deb` + AppImage).
 
-> **Note:** Pomotroid is currently unsigned. Depending on your OS security settings you may see a warning on first launch — this is expected and can be safely dismissed.
+> **Note:** RE:ST is currently unsigned. Depending on your OS security settings you may see a warning on first launch — this is expected and can be safely dismissed.
 
 ### Linux notes
 
@@ -82,11 +82,11 @@ brew install --cask pomotroid
 
 ## Custom Themes
 
-Pomotroid supports user-created themes with automatic hot-reload — no restart required. See [THEMES.md](./THEMES.md) for directory paths, the full color reference, and a step-by-step guide.
+RE:ST supports user-created themes with automatic hot-reload — no restart required. See [THEMES.md](./THEMES.md) for directory paths, the full color reference, and a step-by-step guide.
 
 ## WebSocket API
 
-Pomotroid exposes an optional WebSocket server (disabled by default) for integration with external tools, stream overlays, and automation scripts.
+RE:ST exposes an optional WebSocket server (disabled by default) for integration with external tools, stream overlays, and automation scripts.
 
 **Enable it** in Settings → Advanced → WebSocket Server, then connect to `ws://127.0.0.1:<port>` (default port: 1314).
 

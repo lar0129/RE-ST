@@ -1,15 +1,15 @@
 {
-  "name": "pomotroid",
+  "name": "re-st",
   "version": "1.7.1",
-  "description": "A simple and visually-pleasing Pomodoro timer",
+  "description": "RE:ST Pomodoro timer with mandatory screen breaks",
   "author": {
     "email": "flyweight@pm.me",
     "name": "Christopher Murphy",
     "url": "https://github.com/splode"
   },
-  "homepage": "https://github.com/Splode/pomotroid",
+  "homepage": "https://github.com/lar0129/RE-ST",
   "license": "MIT",
-  "repository": "github:splode/pomotroid",
+  "repository": "github:lar0129/RE-ST",
   "type": "module",
   "scripts": {
     "dev": "vite dev",

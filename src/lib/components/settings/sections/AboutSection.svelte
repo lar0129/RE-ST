@@ -9,7 +9,7 @@
   import * as m from '$paraglide/messages.js';
 
   const BASE_VERSION = '1.0.0';
-  const REPO = 'https://github.com/Splode/pomotroid';
+  const REPO = 'https://github.com/lar0129/RE-ST';
 
   let version = $state('...');
 
@@ -77,7 +77,7 @@
       height="64"
       viewBox="0 0 256 256"
       xmlns="http://www.w3.org/2000/svg"
-      aria-label="Pomotroid logo"
+      aria-label="RE:ST logo"
     >
       <circle fill="var(--color-background-light)" cx="128" cy="128" r="126.81" />
       <circle
@@ -91,7 +91,7 @@
       />
     </svg>
     <div>
-      <h2 class="name">Pomotroid</h2>
+      <h2 class="name">RE:ST</h2>
       <p class="version">Version {version}</p>
     </div>
   </div>

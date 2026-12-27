@@ -1,7 +1,7 @@
 #!/bin/bash
 set -eu
 action=${1:-start}
-app=${2:-/Applications/Pomotroid.app}
+app=${2:-/Applications/RE-ST.app}
 dir="$HOME/Library/Application Support/com.splode.pomotroid"
 stamp="$dir/absent-since"
 script="$dir/watchdog.sh"
@@ -16,7 +16,7 @@ case "$action" in
     rm -f "$plist" "$stamp" "$script"
     exit 0 ;;
   install|start|check) ;;
-  *) echo "Usage: bash watchdog.sh {start|install|status|uninstall} [path/to/Pomotroid.app]" >&2; exit 2 ;;
+  *) echo "Usage: bash watchdog.sh {start|install|status|uninstall} [path/to/RE-ST.app]" >&2; exit 2 ;;
 esac
 
 app=$(cd "$app" && pwd -P)

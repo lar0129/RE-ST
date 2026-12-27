@@ -784,7 +784,7 @@ fn reconcile_windows(app: &AppHandle, deadline_ms: u64) {
             existing
         } else {
             match WebviewWindowBuilder::new(app, &label, WebviewUrl::App("rest".into()))
-                .title("Pomotroid - Rest")
+                .title("RE:ST - Rest")
                 .decorations(false)
                 .shadow(false)
                 .resizable(false)

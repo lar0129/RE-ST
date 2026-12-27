@@ -24,13 +24,15 @@ if ($Action -eq 'uninstall') {
 }
 
 if (!$AppPath) {
-    $locations = @($PSScriptRoot, "$env:ProgramFiles\Pomotroid", "$env:LOCALAPPDATA\Pomotroid")
+    $locations = @($PSScriptRoot, "$env:ProgramFiles\RE-ST", "$env:LOCALAPPDATA\RE-ST", "$env:ProgramFiles\Pomotroid", "$env:LOCALAPPDATA\Pomotroid")
     foreach ($hive in 'HKCU:', 'HKLM:') {
-        $key = "$hive\Software\Microsoft\Windows\CurrentVersion\Uninstall\Pomotroid"
-        $location = (Get-ItemProperty -LiteralPath $key -ErrorAction SilentlyContinue).InstallLocation
-        if ($location) { $locations += $location.Trim('"') }
+        foreach ($product in 'RE-ST', 'Pomotroid') {
+            $key = "$hive\Software\Microsoft\Windows\CurrentVersion\Uninstall\$product"
+            $location = (Get-ItemProperty -LiteralPath $key -ErrorAction SilentlyContinue).InstallLocation
+            if ($location) { $locations += $location.Trim('"') }
+        }
     }
-    $AppPath = $locations | ForEach-Object { Join-Path $_ 'pomotroid.exe' } |
+    $AppPath = $locations | ForEach-Object { foreach ($exe in 'RE-ST.exe', 'RE-ST-portable.exe', 'pomotroid.exe') { Join-Path $_ $exe } } |
         Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
 }
 if (!$AppPath -or !(Test-Path -LiteralPath $AppPath -PathType Leaf)) {
