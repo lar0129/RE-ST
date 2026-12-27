@@ -1,5 +1,6 @@
 <script lang="ts">
   import '../../app.css';
+  import Galaxy from './Galaxy.svelte';
   import { onMount } from 'svelte';
   import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow';
   import {
@@ -132,6 +133,7 @@
 </svelte:head>
 
 <div class="overlay" role="dialog" aria-modal="true" aria-label={m.rest_overlay_title()}>
+  <Galaxy />
   <main>
     <div class="message" bind:this={messageElement} aria-live="polite">
       {#each messageLines.length ? messageLines : [m.rest_default_message()] as line}
@@ -192,12 +194,24 @@
   }
 
   main {
+    position: relative;
+    isolation: isolate;
     width: min(900px, calc(100vw - 64px));
     display: flex;
     flex-direction: column;
     align-items: center;
     gap: 28px;
     text-align: center;
+  }
+
+  main::before {
+    content: '';
+    position: absolute;
+    inset: -16px;
+    background: rgba(0, 0, 0, 0.92);
+    box-shadow: 0 0 80px 64px rgba(0, 0, 0, 0.92);
+    pointer-events: none;
+    z-index: -1;
   }
 
   .message {
