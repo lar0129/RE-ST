@@ -3,6 +3,7 @@ import type { RestReminderState } from '$lib/types';
 
 const initial: RestReminderState = {
   active: false,
+  deadline_ms: 0,
   message: '',
   font_size_px: 64,
   remaining_secs: 0,

@@ -1,12 +1,8 @@
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
 use serde::Serialize;
-use tauri::{
-    AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, Position, Size, WebviewUrl,
-    WebviewWindowBuilder,
-};
+use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 
 use crate::settings::Settings;
 use crate::tray::{self, TrayState};
@@ -14,11 +10,6 @@ use crate::tray::{self, TrayState};
 const WINDOW_PREFIX: &str = "rest-reminder-";
 const SCHEDULER_TICK: Duration = Duration::from_millis(250);
 const RETRY_DELAY: Duration = Duration::from_secs(5 * 60);
-const SUSPEND_GAP: Duration = Duration::from_secs(2);
-const WINDOW_HEALTH_INTERVAL: Duration = Duration::from_secs(5);
-#[cfg(target_os = "windows")]
-const WINDOWS_DWM_OVERSCAN_PX: i32 = 8;
-static OVERLAY_GENERATION: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Clone, PartialEq)]
 struct ReminderConfig {
@@ -83,7 +74,7 @@ impl PauseReason {
 
 #[derive(Debug, Clone)]
 struct ActiveReminder {
-    deadline: Instant,
+    deadline: SystemTime,
     message: String,
     font_size_px: u32,
     allow_skip: bool,
@@ -136,7 +127,7 @@ impl SchedulerRuntime {
                 true,
                 active.message.clone(),
                 active.font_size_px,
-                remaining_instant_secs(active.deadline),
+                remaining_system_secs(active.deadline),
                 active.allow_skip,
                 active.skip_phrase.clone(),
                 active.reason.as_str().to_string(),
@@ -165,6 +156,13 @@ impl SchedulerRuntime {
             message,
             font_size_px,
             remaining_secs: overlay_remaining_secs,
+            deadline_ms: self.active.as_ref().map_or(0, |active| {
+                active
+                    .deadline
+                    .duration_since(SystemTime::UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_millis() as u64
+            }),
             allow_skip,
             skip_phrase,
             reason,
@@ -278,6 +276,7 @@ pub struct RestReminderSnapshot {
     pub font_size_px: u32,
     /// Remaining seconds for the active black overlay.
     pub remaining_secs: u32,
+    pub deadline_ms: u64,
     pub allow_skip: bool,
     pub skip_phrase: String,
     pub reason: String,
@@ -299,6 +298,7 @@ impl RestReminderSnapshot {
             message: String::new(),
             font_size_px: config.font_size_px,
             remaining_secs: 0,
+            deadline_ms: 0,
             allow_skip: false,
             skip_phrase: String::new(),
             reason: String::new(),
@@ -422,13 +422,11 @@ fn run_scheduler(
 ) {
     let mut runtime = SchedulerRuntime::new(initial_config);
     let mut last_published: Option<RestReminderSnapshot> = None;
-    let mut last_loop = Instant::now();
-    let mut last_window_health_check = Instant::now();
 
     loop {
         match rx.recv_timeout(SCHEDULER_TICK) {
             Ok(ControlMessage::ApplySettings(updated)) => {
-                apply_settings(&app, &mut runtime, updated);
+                apply_settings(&mut runtime, updated);
             }
             Ok(ControlMessage::PomodoroStarted) => {
                 if !runtime.pomodoro_active {
@@ -454,7 +452,6 @@ fn run_scheduler(
                     let duration_secs = runtime.config.duration_secs;
                     let allow_skip = runtime.config.allow_skip;
                     activate(
-                        &app,
                         &mut runtime,
                         ReminderReason::Pomodoro,
                         duration_secs,
@@ -483,13 +480,7 @@ fn run_scheduler(
             Ok(ControlMessage::Preview) => {
                 if runtime.active.is_none() {
                     let preview_secs = runtime.config.duration_secs.clamp(5, 10);
-                    activate(
-                        &app,
-                        &mut runtime,
-                        ReminderReason::Preview,
-                        preview_secs,
-                        true,
-                    );
+                    activate(&mut runtime, ReminderReason::Preview, preview_secs, true);
                 }
             }
             Ok(ControlMessage::Dismiss {
@@ -507,7 +498,7 @@ fn run_scheduler(
                 let _ = reply.send(accepted);
                 if accepted {
                     log::info!("[rest] overlay skipped by user");
-                    finish_active(&app, &mut runtime, FinishKind::Skipped);
+                    finish_active(&mut runtime, FinishKind::Skipped);
                 }
             }
             Err(mpsc::RecvTimeoutError::Timeout) => {}
@@ -515,30 +506,13 @@ fn run_scheduler(
         }
 
         let now = Instant::now();
-        let loop_gap = now.saturating_duration_since(last_loop);
-        last_loop = now;
-
-        // On desktop platforms the scheduler thread is frozen while the OS is
-        // asleep. Preserve the amount of time the black screen was actually
-        // visible, then rebuild its native windows because WebViews can become
-        // stale across display/power transitions.
-        if loop_gap > SUSPEND_GAP {
-            log::info!("[rest] scheduler resumed after a {loop_gap:?} gap");
-            if let Some(active) = runtime.active.as_mut() {
-                active.deadline += loop_gap;
-                show_overlay_windows(&app);
-                last_window_health_check = now;
-            }
-        }
-
-        let expired = runtime
+        if runtime
             .active
             .as_ref()
-            .map(|active| now >= active.deadline)
-            .unwrap_or(false);
-        if expired {
+            .is_some_and(|active| SystemTime::now() >= active.deadline)
+        {
             log::info!("[rest] overlay completed");
-            finish_active(&app, &mut runtime, FinishKind::Completed);
+            finish_active(&mut runtime, FinishKind::Completed);
         }
 
         if runtime.active.is_none()
@@ -560,24 +534,7 @@ fn run_scheduler(
             runtime.next_due = None;
             let duration_secs = runtime.config.duration_secs;
             let allow_skip = runtime.config.allow_skip;
-            activate(&app, &mut runtime, reason, duration_secs, allow_skip);
-        }
-
-        // Window construction is asynchronous on the GUI thread. If a native
-        // window was lost or creation failed, retry instead of leaving the
-        // scheduler permanently active with no visible black screen.
-        if runtime.active.is_some()
-            && now.saturating_duration_since(last_window_health_check) >= WINDOW_HEALTH_INTERVAL
-        {
-            last_window_health_check = now;
-            let has_overlay = app
-                .webview_windows()
-                .keys()
-                .any(|label| label.starts_with(WINDOW_PREFIX));
-            if !has_overlay {
-                log::warn!("[rest] active overlay has no native windows; rebuilding");
-                show_overlay_windows(&app);
-            }
+            activate(&mut runtime, reason, duration_secs, allow_skip);
         }
 
         if runtime.active.is_none()
@@ -605,7 +562,7 @@ fn run_scheduler(
     }
 }
 
-fn apply_settings(app: &AppHandle, runtime: &mut SchedulerRuntime, updated: ReminderConfig) {
+fn apply_settings(runtime: &mut SchedulerRuntime, updated: ReminderConfig) {
     if updated == runtime.config {
         return;
     }
@@ -623,7 +580,7 @@ fn apply_settings(app: &AppHandle, runtime: &mut SchedulerRuntime, updated: Remi
     runtime.config = updated;
 
     if !runtime.config.enabled {
-        clear_active(app, runtime);
+        runtime.active = None;
         runtime.reset_schedule();
         return;
     }
@@ -653,27 +610,39 @@ fn publish_state(
         return;
     }
 
-    tray::update_rest_time(tray_state, &snapshot);
     let _ = app.emit("rest:state", &snapshot);
+    if snapshot.active
+        || last_published
+            .as_ref()
+            .is_some_and(|previous| previous.active)
+    {
+        let handle = app.clone();
+        let current = Arc::clone(shared);
+        if let Err(error) = app.run_on_main_thread(move || {
+            let deadline_ms = current.lock().unwrap().deadline_ms;
+            reconcile_windows(&handle, deadline_ms);
+        }) {
+            log::error!("[rest] failed to queue window update: {error}");
+        }
+    }
+    tray::update_rest_time(tray_state, &snapshot);
     *last_published = Some(snapshot);
 }
 
 fn activate(
-    app: &AppHandle,
     runtime: &mut SchedulerRuntime,
     reason: ReminderReason,
     duration_secs: u32,
     allow_skip: bool,
 ) {
     runtime.active = Some(ActiveReminder {
-        deadline: Instant::now() + Duration::from_secs(duration_secs.max(1) as u64),
+        deadline: SystemTime::now() + Duration::from_secs(duration_secs.max(1) as u64),
         message: runtime.config.message.clone(),
         font_size_px: runtime.config.font_size_px,
         allow_skip,
         skip_phrase: runtime.config.skip_phrase.clone(),
         reason,
     });
-    show_overlay_windows(app);
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -682,9 +651,9 @@ enum FinishKind {
     Skipped,
 }
 
-fn finish_active(app: &AppHandle, runtime: &mut SchedulerRuntime, kind: FinishKind) {
+fn finish_active(runtime: &mut SchedulerRuntime, kind: FinishKind) {
     let reason = runtime.active.as_ref().map(|active| active.reason);
-    clear_active(app, runtime);
+    runtime.active = None;
     apply_finish(runtime, reason, kind);
 }
 
@@ -719,12 +688,6 @@ fn apply_finish(runtime: &mut SchedulerRuntime, reason: Option<ReminderReason>, 
             );
         }
         (None, _) => {}
-    }
-}
-
-fn clear_active(app: &AppHandle, runtime: &mut SchedulerRuntime) {
-    if runtime.active.take().is_some() {
-        close_overlay_windows(app);
     }
 }
 
@@ -771,100 +734,111 @@ fn skip_confirmation_matches(expected: &str, confirmation: &str) -> bool {
     !expected.trim().is_empty() && confirmation.trim() == expected.trim()
 }
 
-fn close_existing_windows(app: &AppHandle) {
-    for (label, window) in app.webview_windows() {
-        if label.starts_with(WINDOW_PREFIX) {
-            let _ = window.close();
+fn live_deadline(deadline_ms: u64, now: SystemTime) -> bool {
+    u128::from(deadline_ms)
+        > now
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis()
+}
+
+fn remove_overlay(window: &WebviewWindow) {
+    let _ = window.hide();
+    if let Err(error) = window.destroy() {
+        log::warn!("[rest] failed to destroy {}: {error}", window.label());
+        let _ = window.close();
+    }
+}
+
+fn overlay_labels(deadline_ms: u64, count: usize) -> Vec<String> {
+    (0..count)
+        .map(|index| format!("{WINDOW_PREFIX}{deadline_ms}-{index}"))
+        .collect()
+}
+
+fn reconcile_windows(app: &AppHandle, deadline_ms: u64) {
+    let mut windows = app.webview_windows();
+    windows.retain(|label, _| label.starts_with(WINDOW_PREFIX));
+    if !live_deadline(deadline_ms, SystemTime::now()) {
+        for window in windows.values() {
+            remove_overlay(window);
         }
+        return;
     }
-}
 
-fn close_overlay_windows(app: &AppHandle) {
-    let app_handle = app.clone();
-    if let Err(error) = app.run_on_main_thread(move || close_existing_windows(&app_handle)) {
-        log::error!("[rest] failed to queue overlay close: {error}");
+    #[cfg(target_os = "macos")]
+    let screens = crate::mac_windows::screens();
+    #[cfg(not(target_os = "macos"))]
+    let screens = app.available_monitors().unwrap_or_default();
+    if screens.is_empty() {
+        log::warn!("[rest] no display information, retrying next tick");
+        return;
     }
-}
 
-fn show_overlay_windows(app: &AppHandle) {
-    let app_handle = app.clone();
-    let generation = OVERLAY_GENERATION.fetch_add(1, Ordering::Relaxed);
-    if let Err(error) = app.run_on_main_thread(move || {
-        close_existing_windows(&app_handle);
-
-        let monitors = app_handle
-            .get_webview_window("main")
-            .and_then(|window| window.available_monitors().ok())
-            .unwrap_or_default();
-
-        if monitors.is_empty() {
-            match WebviewWindowBuilder::new(
-                &app_handle,
-                format!("{WINDOW_PREFIX}{generation}-0"),
-                WebviewUrl::App("rest".into()),
-            )
-            .title("Pomotroid - Rest")
-            .decorations(false)
-            .shadow(false)
-            .resizable(false)
-            .always_on_top(true)
-            .skip_taskbar(true)
-            .fullscreen(true)
-            .background_color(tauri::webview::Color(0, 0, 0, 255))
-            .build()
+    for (index, label) in overlay_labels(deadline_ms, screens.len())
+        .into_iter()
+        .enumerate()
+    {
+        let existing = windows.remove(&label);
+        let window = if let Some(existing) = existing {
+            existing
+        } else {
+            match WebviewWindowBuilder::new(app, &label, WebviewUrl::App("rest".into()))
+                .title("Pomotroid - Rest")
+                .decorations(false)
+                .shadow(false)
+                .resizable(false)
+                .always_on_top(true)
+                .skip_taskbar(true)
+                .visible(false)
+                .focused(false)
+                .background_color(tauri::webview::Color(0, 0, 0, 255))
+                .build()
             {
-                Ok(_) => {}
-                Err(error) => log::error!("[rest] failed to create fallback overlay: {error}"),
-            }
-            return;
-        }
-
-        for (index, monitor) in monitors.iter().enumerate() {
-            // A unique generation avoids a close/recreate race in Tauri's
-            // window-label registry after display changes or system resume.
-            let label = format!("{WINDOW_PREFIX}{generation}-{index}");
-            let builder =
-                WebviewWindowBuilder::new(&app_handle, label, WebviewUrl::App("rest".into()))
-                    .title("Pomotroid - Rest")
-                    .decorations(false)
-                    .shadow(false)
-                    .resizable(false)
-                    .always_on_top(true)
-                    .skip_taskbar(true)
-                    .visible(false)
-                    .background_color(tauri::webview::Color(0, 0, 0, 255));
-
-            match builder.build() {
-                Ok(window) => {
-                    let position = monitor.position();
-                    let size = monitor.size();
-                    #[cfg(target_os = "windows")]
-                    let (x, y, width, height) = (
-                        position.x.saturating_sub(WINDOWS_DWM_OVERSCAN_PX),
-                        position.y.saturating_sub(WINDOWS_DWM_OVERSCAN_PX),
-                        size.width
-                            .saturating_add((WINDOWS_DWM_OVERSCAN_PX as u32) * 2),
-                        size.height
-                            .saturating_add((WINDOWS_DWM_OVERSCAN_PX as u32) * 2),
-                    );
-                    #[cfg(not(target_os = "windows"))]
-                    let (x, y, width, height) = (position.x, position.y, size.width, size.height);
-
-                    // On Windows, DWM can reserve an invisible resize frame
-                    // around a borderless window. Overscanning each physical
-                    // monitor covers that frame across DPI scales without the race
-                    // and work-area behavior introduced by set_fullscreen().
-                    let _ = window.set_position(Position::Physical(PhysicalPosition::new(x, y)));
-                    let _ = window.set_size(Size::Physical(PhysicalSize::new(width, height)));
-                }
+                Ok(window) => window,
                 Err(error) => {
-                    log::error!("[rest] failed to create overlay for monitor {index}: {error}");
+                    log::error!("[rest] failed to create {label}: {error}");
+                    continue;
                 }
             }
+        };
+
+        #[cfg(target_os = "macos")]
+        let result = crate::mac_windows::place(&window, screens[index]);
+        #[cfg(not(target_os = "macos"))]
+        let result = place(&window, &screens[index]);
+        if let Err(error) = result {
+            log::warn!("[rest] failed to place {label}: {error}");
+            remove_overlay(&window);
+            continue;
         }
-    }) {
-        log::error!("[rest] failed to queue overlay creation: {error}");
+
+        if !live_deadline(deadline_ms, SystemTime::now()) {
+            remove_overlay(&window);
+        } else if !window.is_visible().unwrap_or(false) {
+            if let Err(error) = window.show() {
+                log::warn!("[rest] failed to show {label}: {error}");
+            } else if index == 0 {
+                let _ = window.set_focus();
+            }
+        }
     }
+    for stale in windows.values() {
+        remove_overlay(stale);
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn place(window: &WebviewWindow, screen: &tauri::Monitor) -> tauri::Result<()> {
+    let position = *screen.position();
+    let size = *screen.size();
+    if window.outer_position().ok() != Some(position) {
+        window.set_position(position)?;
+    }
+    if window.inner_size().ok() != Some(size) {
+        window.set_size(size)?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -882,6 +856,23 @@ mod tests {
             skip_phrase: "confirm".to_string(),
             pause_warning_secs: 1200,
         }
+    }
+
+    #[test]
+    fn expiration_survives_scheduler_stalls_and_sleep() {
+        let start = SystemTime::UNIX_EPOCH + Duration::from_secs(100);
+        assert!(live_deadline(100_001, start));
+        assert!(!live_deadline(100_000, start));
+        assert!(!live_deadline(100_001, start + Duration::from_secs(300)));
+        assert!(!live_deadline(0, start));
+    }
+
+    #[test]
+    fn each_display_has_a_stable_label_per_rest() {
+        let two = overlay_labels(123, 2);
+        assert_eq!(two, ["rest-reminder-123-0", "rest-reminder-123-1"]);
+        assert_eq!(two[0], overlay_labels(123, 1)[0]);
+        assert_ne!(two[0], overlay_labels(456, 2)[0]);
     }
 
     #[test]

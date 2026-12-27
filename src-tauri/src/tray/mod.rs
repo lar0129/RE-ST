@@ -105,6 +105,7 @@ pub fn parse_hex_color(hex: &str) -> Option<[u8; 4]> {
 
 /// Handles to the dynamic timer-control menu items.
 /// Stored in `TrayState` so the timer event thread can update labels/enabled states.
+#[derive(Clone)]
 pub struct TrayMenuItems {
     pub pomodoro_time: MenuItem<tauri::Wry>,
     pub rest_time: MenuItem<tauri::Wry>,
@@ -377,6 +378,7 @@ pub fn create_tray(app: &AppHandle, state: &Arc<TrayState>) {
 
     let tray = TrayIconBuilder::new()
         .icon(image)
+        .icon_as_template(cfg!(target_os = "macos"))
         .tooltip("Pomotroid")
         .menu(&menu)
         .show_menu_on_left_click(false)
@@ -399,9 +401,14 @@ pub fn create_tray(app: &AppHandle, state: &Arc<TrayState>) {
                         }
                         TrayWindowAction::Restore => {
                             log::debug!("[tray] left-click → show");
-                            let _ = window.unminimize();
-                            let _ = window.show();
-                            let _ = window.set_focus();
+                            #[cfg(target_os = "macos")]
+                            crate::mac_windows::restore(&window);
+                            #[cfg(not(target_os = "macos"))]
+                            {
+                                let _ = window.unminimize();
+                                let _ = window.show();
+                                let _ = window.set_focus();
+                            }
                         }
                     }
                 }
@@ -426,9 +433,14 @@ pub fn create_tray(app: &AppHandle, state: &Arc<TrayState>) {
             "show" => {
                 log::info!("[tray] show");
                 if let Some(window) = app.get_webview_window("main") {
-                    let _ = window.unminimize();
-                    let _ = window.show();
-                    let _ = window.set_focus();
+                    #[cfg(target_os = "macos")]
+                    crate::mac_windows::restore(&window);
+                    #[cfg(not(target_os = "macos"))]
+                    {
+                        let _ = window.unminimize();
+                        let _ = window.show();
+                        let _ = window.set_focus();
+                    }
                 }
             }
             "exit" => {
@@ -478,15 +490,15 @@ pub fn destroy_tray(state: &Arc<TrayState>) {
 /// - `paused`: show pause bars over the progress arc
 /// - `progress`: 0.0 (empty) to 1.0 (full, i.e. elapsed/total)
 pub fn update_icon(state: &Arc<TrayState>, round_type: &str, paused: bool, progress: f32) {
-    let guard = state.icon.lock().unwrap();
-    let Some(tray) = guard.as_ref() else { return };
+    let tray = state.icon.lock().unwrap().clone();
+    let Some(tray) = tray else { return };
 
     let colors = state.colors.lock().unwrap().clone();
     let countdown = *state.countdown_mode.lock().unwrap();
     let bytes = render_tray_icon_rgba(&colors, paused, progress, round_type, countdown);
 
     let image = Image::new_owned(bytes, SIZE, SIZE);
-    let _ = tray.set_icon(Some(image));
+    let _ = tray.set_icon_with_as_template(Some(image), cfg!(target_os = "macos"));
 }
 
 // ---------------------------------------------------------------------------
@@ -500,8 +512,8 @@ pub fn update_icon(state: &Arc<TrayState>, round_type: &str, paused: bool, progr
 ///
 /// No-op when the tray menu has not been created yet.
 pub fn update_menu_items(state: &Arc<TrayState>, is_running: bool, is_paused: bool) {
-    let guard = state.menu_items.lock().unwrap();
-    let Some(items) = guard.as_ref() else { return };
+    let items = state.menu_items.lock().unwrap().clone();
+    let Some(items) = items else { return };
 
     let toggle_label = if is_running {
         "Pause"
@@ -524,8 +536,8 @@ pub fn update_timer_time(
     is_running: bool,
     is_paused: bool,
 ) {
-    let guard = state.menu_items.lock().unwrap();
-    let Some(items) = guard.as_ref() else { return };
+    let items = state.menu_items.lock().unwrap().clone();
+    let Some(items) = items else { return };
     let _ = items
         .pomodoro_time
         .set_text(timer_time_label(remaining_secs, is_running, is_paused));
@@ -533,8 +545,8 @@ pub fn update_timer_time(
 
 /// Update the read-only background forced-rest countdown in the tray menu.
 pub fn update_rest_time(state: &Arc<TrayState>, snapshot: &RestReminderSnapshot) {
-    let guard = state.menu_items.lock().unwrap();
-    let Some(items) = guard.as_ref() else { return };
+    let items = state.menu_items.lock().unwrap().clone();
+    let Some(items) = items else { return };
     let _ = items.rest_time.set_text(rest_time_label(snapshot));
 }
 

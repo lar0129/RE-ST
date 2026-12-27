@@ -70,6 +70,7 @@ jobs:
             throw 'NSIS installer was not generated.'
           }
           Copy-Item $installer.FullName 'dist/Mandatory-Rest-setup.exe'
+          Copy-Item scripts/watchdog.ps1,scripts/WATCHDOG.md dist
 
           Get-FileHash 'dist/Mandatory-Rest-portable.exe' -Algorithm SHA256 |
             Format-List | Out-File 'dist/SHA256SUMS.txt'

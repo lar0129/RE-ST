@@ -2,13 +2,19 @@
   import '../../app.css';
   import { onMount } from 'svelte';
   import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow';
-  import { dismissRestReminder, getRestReminderState, getSettings } from '$lib/ipc';
+  import {
+    dismissRestReminder,
+    getRestReminderState,
+    getSettings,
+    onRestReminderState,
+  } from '$lib/ipc';
   import { setLocale } from '$lib/locale.svelte.js';
   import type { RestReminderState } from '$lib/types';
   import * as m from '$paraglide/messages.js';
 
   let reminder = $state<RestReminderState>({
     active: false,
+    deadline_ms: 0,
     message: '',
     font_size_px: 64,
     remaining_secs: 0,
@@ -78,37 +84,38 @@
 
   onMount(() => {
     const win = getCurrentWebviewWindow();
-    let interval: ReturnType<typeof setInterval> | undefined;
-    let deadline = 0;
+    let stopped = false;
+    let closing = false;
+    const deadline = Number(win.label.split('-').at(-2));
+    const tick = () => {
+      remaining = Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
+      if ((!remaining || stopped) && !closing) {
+        closing = true;
+        void win.close().catch(() => {
+          closing = false;
+        });
+      }
+    };
+    const update = (state: RestReminderState) => {
+      if (!state.active || state.deadline_ms !== deadline) stopped = true;
+      else reminder = state;
+      tick();
+    };
+    tick();
+    const interval = setInterval(tick, 200);
     const resizeObserver = new ResizeObserver(fitMessage);
+    const unlisten = onRestReminderState(update);
+    void getRestReminderState()
+      .then(update)
+      .catch(() => {});
+    void getSettings()
+      .then((settings) => setLocale(settings.language))
+      .catch(() => {});
     if (messageElement) resizeObserver.observe(messageElement);
 
-    (async () => {
-      try {
-        const [settings, state] = await Promise.all([getSettings(), getRestReminderState()]);
-        setLocale(settings.language);
-        reminder = state;
-        remaining = state.remaining_secs;
-        if (!state.active) {
-          await win.close();
-          return;
-        }
-
-        deadline = Date.now() + state.remaining_secs * 1000;
-        requestAnimationFrame(fitMessage);
-        await win.show();
-        if (win.label.endsWith('0')) await win.setFocus();
-
-        interval = setInterval(() => {
-          remaining = Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
-        }, 250);
-      } catch {
-        await win.close();
-      }
-    })();
-
     return () => {
-      if (interval) clearInterval(interval);
+      clearInterval(interval);
+      void unlisten.then((dispose) => dispose()).catch(() => {});
       resizeObserver.disconnect();
     };
   });

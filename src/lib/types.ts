@@ -67,6 +67,7 @@ export interface Settings {
 }
 
 export interface RestReminderState {
+  deadline_ms: number;
   active: boolean;
   message: string;
   font_size_px: number;

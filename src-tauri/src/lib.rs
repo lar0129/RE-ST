@@ -1,3 +1,5 @@
+#[cfg(target_os = "macos")]
+mod mac_windows;
 pub mod audio;
 pub mod commands;
 pub mod db;
@@ -79,6 +81,9 @@ pub fn run() {
 
             std::fs::create_dir_all(&app_data_dir)
                 .expect("failed to create app data directory");
+
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            let _ = std::fs::remove_file(app_data_dir.join("absent-since"));
 
             // --- Database ---
             let db = match db::open(&app_data_dir) {
@@ -237,6 +242,7 @@ pub fn run() {
             //    may not wire this up, so we do it explicitly here.
             #[cfg(target_os = "macos")]
             {
+                app.set_dock_visibility(true);
                 use objc2::msg_send;
                 use objc2::runtime::{AnyClass, AnyObject};
                 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -248,11 +254,10 @@ pub fn run() {
                         let ns_window: *mut AnyObject =
                             unsafe { msg_send![ns_view, window] };
 
-                        // NSWindowCollectionBehaviorManaged        = 1 << 2  (tiling)
-                        // NSWindowCollectionBehaviorFullScreenPrimary = 1 << 10 (full-screen)
-                        let behavior: u64 = (1 << 2) | (1 << 10);
+                        use objc2_app_kit::NSWindowCollectionBehavior as Behavior;
+                        let behavior = Behavior::Managed | Behavior::FullScreenPrimary;
                         unsafe {
-                            let _: () = msg_send![ns_window, setCollectionBehavior: behavior];
+                            let _: () = msg_send![ns_window, setCollectionBehavior: behavior.bits()];
                         }
 
                         // Walk the main menu bar looking for the "Window" menu and
@@ -338,6 +343,9 @@ pub fn run() {
                     let _ = main_window.set_size(tauri::PhysicalSize::new(ww, wh));
                 }
             }
+
+            #[cfg(target_os = "macos")]
+            mac_windows::ensure_reachable(&main_window);
 
             // Persist window position/size on move and resize, and close child windows
             // when the main window is truly closed (not hidden to tray).
@@ -439,6 +447,14 @@ pub fn run() {
             check_update,
             install_update,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application")
+        .run(|_app, _event| {
+            #[cfg(target_os = "macos")]
+            if let tauri::RunEvent::Reopen { .. } = _event {
+                if let Some(window) = _app.get_webview_window("main") {
+                    mac_windows::restore(&window);
+                }
+            }
+        });
 }

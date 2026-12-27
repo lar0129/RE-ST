@@ -33,21 +33,13 @@
   let uiScale = $state(1.0);
   let isCompact = $state(false);
 
-  // Extra bottom padding added to <main> in compact mode.  Shifts the
-  // dial upward so the whitespace sits at the bottom rather than being
-  // split equally — compensates for the visual weight of the titlebar.
-  const COMPACT_BOTTOM_PAD = 48;
-
   $effect(() => {
     function update() {
       const w = window.innerWidth;
       const h = window.innerHeight;
       isCompact = w < COMPACT_THRESHOLD || h < COMPACT_THRESHOLD;
       if (isCompact) {
-        // Scale so the dial fills the available space, reserving
-        // COMPACT_BOTTOM_PAD px for the intentional bottom whitespace.
-        const available = Math.min(w - 16, h - TITLEBAR_H - 16 - COMPACT_BOTTOM_PAD);
-        uiScale = Math.max(0.4, Math.min(available / 220, 4));
+        uiScale = Math.max(0.4, Math.min((w - 12) / 308, (h - TITLEBAR_H - 48) / 276));
       } else {
         // Scale proportionally to the base window dimensions.
         uiScale = Math.max(0.5, Math.min(w / BASE_W, (h - TITLEBAR_H) / (BASE_H - TITLEBAR_H), 4));
@@ -101,11 +93,11 @@
         const osDark = window.matchMedia('(prefers-color-scheme: dark)').matches;
         const active = themes.find((t) => t.name === resolveThemeName(s, osDark)) ?? themes[0];
         if (active) applyTheme(active);
-        await getCurrentWebviewWindow().show();
         await info(`[main] initialized, theme=${active?.name ?? 'none'}`);
-      } catch (e) {
-        await logError(`[main] initialization failed: ${e}`);
-        throw e;
+      } catch (error) {
+        void logError(`[main] initialization failed: ${error}`);
+      } finally {
+        await getCurrentWebviewWindow().show();
       }
 
       // Live OS color scheme changes — re-resolve only in auto mode.

@@ -36,25 +36,19 @@
     uiScale?: number;
   }
 
-  type TimerView = 'pomodoro' | 'rest';
+  type TimerView = 'rest' | 'pomodoro' | 'both';
+  const views = ['rest', 'pomodoro', 'both'] as const;
 
   let { isCompact = false, uiScale = 1 }: Props = $props();
-  let activeView = $state<TimerView>('pomodoro');
+  let activeView = $state<TimerView>('rest');
   let timerTogglePending = $state(false);
   let timerToggleFallback: ReturnType<typeof setTimeout> | undefined;
   let timer = $derived($timerState);
   let rest = $derived($restReminderState);
   let pomodoroRemaining = $derived(Math.max(0, timer.total_secs - timer.elapsed_secs));
-  let activeRemaining = $derived(
-    activeView === 'pomodoro' ? pomodoroRemaining : rest.timer_remaining_secs
-  );
-  let activeTotal = $derived(activeView === 'pomodoro' ? timer.total_secs : rest.timer_total_secs);
-  let activeElapsed = $derived(Math.max(0, activeTotal - activeRemaining));
-  let activeColor = $derived(
-    activeView === 'pomodoro' ? roundColor(timer.round_type) : 'var(--color-short-round)'
-  );
-  let activeIdentity = $derived(
-    activeView === 'pomodoro' ? `pomodoro-${timer.round_type}` : 'forced-rest'
+  let restRemaining = $derived(rest.active ? rest.remaining_secs : rest.timer_remaining_secs);
+  let restTotal = $derived(
+    rest.active ? $settings.rest_reminder_duration_secs : rest.timer_total_secs
   );
   let restControlsDisabled = $derived(
     !rest.enabled || rest.active || rest.pause_reason === 'pomodoro'
@@ -225,52 +219,76 @@
   });
 </script>
 
+{#snippet clock(view: 'rest' | 'pomodoro')}
+  {@const isRest = view === 'rest'}
+  {@const remaining = isRest ? restRemaining : pomodoroRemaining}
+  {@const total = isRest ? restTotal : timer.total_secs}
+  <div class="dial-stack">
+    <TimerDial
+      elapsedSecs={Math.max(0, total - remaining)}
+      totalSecs={total}
+      color={isRest ? 'var(--color-short-round)' : roundColor(timer.round_type)}
+      identity={isRest ? 'forced-rest' : `pomodoro-${timer.round_type}`}
+      countdown={$settings.dial_countdown}
+    />
+    <TimerDisplay remainingSecs={remaining} disabled={isRest && !rest.enabled && !rest.active} />
+  </div>
+{/snippet}
+
 <div class="timer-outer" class:compact={isCompact}>
   <div class="timer" style="zoom: {uiScale}">
     <div class="view-switch" role="tablist" aria-label="Timer view">
-      <button
-        class:active={activeView === 'pomodoro'}
-        role="tab"
-        aria-selected={activeView === 'pomodoro'}
-        onclick={() => (activeView = 'pomodoro')}
-      >
-        <span class="view-name">{m.rest_tab_pomodoro()}</span>
-        <span class="view-time">{formatTime(pomodoroRemaining)}</span>
-      </button>
-      <button
-        class:active={activeView === 'rest'}
-        role="tab"
-        aria-selected={activeView === 'rest'}
-        onclick={() => (activeView = 'rest')}
-      >
-        <span class="view-name">{m.rest_tab_background()}</span>
-        <span class="view-time"
-          >{rest.enabled ? formatTime(rest.timer_remaining_secs) : '--:--'}</span
+      {#each views as view}
+        <button
+          class:active={activeView === view}
+          role="tab"
+          aria-selected={activeView === view}
+          onclick={() => (activeView = view)}
         >
-      </button>
+          <span class="view-name"
+            >{view === 'rest'
+              ? m.rest_tab_background()
+              : view === 'pomodoro'
+                ? m.rest_tab_pomodoro()
+                : m.rest_tab_both()}</span
+          >
+        </button>
+      {/each}
     </div>
 
     {#key activeView}
-      <div class="dial-stack" in:fade={{ duration: 160 }}>
-        <TimerDial
-          elapsedSecs={activeElapsed}
-          totalSecs={activeTotal}
-          color={activeColor}
-          identity={activeIdentity}
-          countdown={$settings.dial_countdown}
-        />
-        <TimerDisplay
-          remainingSecs={activeRemaining}
-          disabled={activeView === 'rest' && !rest.enabled}
-        />
-      </div>
+      {#if activeView === 'both'}
+        <div class="pair" in:fade={{ duration: 160 }}>
+          {#each ['rest', 'pomodoro'] as view}
+            {@const isRest = view === 'rest'}
+            <section
+              style:--dial-color={isRest
+                ? 'var(--color-short-round)'
+                : roundColor(timer.round_type)}
+            >
+              <h2>{isRest ? m.rest_tab_background() : m.rest_tab_pomodoro()}</h2>
+              {@render clock(isRest ? 'rest' : 'pomodoro')}
+              {#if !isCompact}
+                <div class="status">{isRest ? restStatus() : roundLabel(timer.round_type)}</div>
+              {/if}
+              <MiniControls activeView={isRest ? 'rest' : 'pomodoro'} />
+            </section>
+          {/each}
+        </div>
+      {:else}
+        <div in:fade={{ duration: 160 }}>
+          {@render clock(activeView)}
+        </div>
+      {/if}
     {/key}
 
-    {#if !isCompact}
+    {#if !isCompact && activeView !== 'both'}
       <div
         class="round-label"
         class:paused={activeView === 'rest' && rest.is_paused}
-        style="color: {activeColor}"
+        style:color={activeView === 'rest'
+          ? 'var(--color-short-round)'
+          : roundColor(timer.round_type)}
       >
         {activeView === 'pomodoro' ? roundLabel(timer.round_type) : restStatus()}
       </div>
@@ -396,7 +414,7 @@
             {#if rest.pause_reason === 'manual' && rest.next_pause_warning_secs > 0}
               {m.rest_next_warning({ time: formatTime(rest.next_pause_warning_secs) })}
             {:else}
-              {restStatus()}
+              {m.rest_tab_pomodoro()} · {formatTime(pomodoroRemaining)}
             {/if}
           </div>
         </div>
@@ -404,7 +422,7 @@
     {/if}
   </div>
 
-  {#if isCompact}
+  {#if isCompact && activeView !== 'both'}
     <MiniControls {activeView} />
   {/if}
 </div>
@@ -426,8 +444,8 @@
 
   .view-switch {
     display: grid;
-    grid-template-columns: 1fr 1fr;
-    width: 250px;
+    grid-template-columns: repeat(3, 1fr);
+    width: 296px;
     padding: 4px;
     border: 1px solid color-mix(in oklch, var(--color-foreground) 9%, transparent);
     border-radius: 999px;
@@ -480,11 +498,40 @@
     letter-spacing: 0.025em;
   }
 
-  .view-time {
-    font-family: 'Mona Sans Mono', monospace;
-    font-size: 0.66rem;
-    font-variant-numeric: tabular-nums;
-    opacity: 0.74;
+  .pair {
+    display: grid;
+    grid-template-columns: repeat(2, 150px);
+    gap: 16px;
+    margin-block: 20px;
+  }
+
+  .pair section {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 14px;
+  }
+
+  h2 {
+    font-size: 0.88rem;
+    font-weight: 650;
+    color: var(--dial-color);
+  }
+
+  .status {
+    font-size: 0.75rem;
+    min-height: 2.6em;
+    line-height: 1.3;
+    text-align: center;
+    text-wrap: balance;
+  }
+
+  .pair .dial-stack {
+    zoom: 0.66;
+  }
+
+  .pair :global(.mini-controls) {
+    zoom: 1.3;
   }
 
   .dial-stack {
@@ -608,10 +655,15 @@
   }
 
   .compact .view-switch {
-    width: 190px;
+    width: 282px;
   }
 
-  .compact .view-time {
-    display: none;
+  .compact .pair {
+    margin: 0;
+    gap: 4px;
+  }
+
+  .compact .pair section {
+    gap: 8px;
   }
 </style>

@@ -76,6 +76,10 @@ jobs:
           ditto -c -k --sequesterRsrc --keepParent \
             "$app_path" 'dist/Mandatory-Rest-macOS-universal.app.zip'
           cp "$dmg_path" 'dist/Mandatory-Rest-macOS-universal.dmg'
+          bash -n scripts/watchdog.sh
+          cp scripts/watchdog.sh scripts/WATCHDOG.md dist/
+          icon_name=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIconFile' "$app_path/Contents/Info.plist")
+          iconutil -c iconset "$app_path/Contents/Resources/${icon_name%.icns}.icns" -o "$RUNNER_TEMP/Pomotroid.iconset"
 
           (
             cd dist
