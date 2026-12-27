@@ -40,7 +40,7 @@
   const views = ['rest', 'pomodoro', 'both'] as const;
 
   let { isCompact = false, uiScale = 1 }: Props = $props();
-  let activeView = $state<TimerView>('rest');
+  let activeView = $state<TimerView>('both');
   let timerTogglePending = $state(false);
   let timerToggleFallback: ReturnType<typeof setTimeout> | undefined;
   let timer = $derived($timerState);
