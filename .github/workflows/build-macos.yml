@@ -82,7 +82,7 @@ jobs:
           fi
 
           executable=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app_path/Contents/Info.plist")
-          lipo -verify_arch arm64 x86_64 "$app_path/Contents/MacOS/$executable"
+          lipo "$app_path/Contents/MacOS/$executable" -verify_arch arm64 x86_64
           ditto -c -k --sequesterRsrc --keepParent \
             "$app_path" 'dist/RE-ST-macOS-universal.app.zip'
           cp "$dmg_path" 'dist/RE-ST-macOS-universal.dmg'

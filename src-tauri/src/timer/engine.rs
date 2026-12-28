@@ -337,46 +337,54 @@ mod tests {
         }
     }
 
+    fn wait_for_elapsed(rx: &Receiver<TimerEvent>, minimum: u32) -> u32 {
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            match rx.recv_timeout(remaining).expect("timed out waiting for tick") {
+                TimerEvent::Started { .. } => {}
+                TimerEvent::Tick { elapsed_secs, .. } => {
+                    if elapsed_secs >= minimum {
+                        return elapsed_secs;
+                    }
+                }
+                event => panic!("unexpected event before tick: {event:?}"),
+            }
+        }
+    }
+
+    fn pause_and_wait(handle: &EngineHandle, rx: &Receiver<TimerEvent>) -> u32 {
+        handle.send(TimerCommand::Pause);
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            match rx.recv_timeout(remaining).expect("timed out waiting for pause") {
+                TimerEvent::Tick { .. } => continue,
+                TimerEvent::Paused { elapsed_secs } => return elapsed_secs,
+                event => panic!("unexpected event before pause: {event:?}"),
+            }
+        }
+    }
+
     #[test]
     fn pause_stops_ticks_and_resume_continues() {
-        let (handle, rx) = spawn(6, TICK);
+        let (handle, rx) = spawn(20, TICK);
         handle.send(TimerCommand::Start);
+        let elapsed = wait_for_elapsed(&rx, 2);
+        let paused = pause_and_wait(&handle, &rx);
+        assert!(paused >= elapsed);
+        assert!(matches!(rx.recv_timeout(TICK * 3), Err(RecvTimeoutError::Timeout)));
 
-        // Let 2 ticks fire, then pause.
-        std::thread::sleep(TICK * 2 + TICK / 2);
-        handle.send(TimerCommand::Pause);
-
-        // Collect events so far.
-        std::thread::sleep(TICK * 3); // no ticks should arrive during this gap
-        let events_before_resume = drain(&rx);
-
-        let paused = events_before_resume
-            .iter()
-            .filter(|e| matches!(e, TimerEvent::Paused { .. }))
-            .count();
-        let ticks_before_pause = events_before_resume
-            .iter()
-            .filter(|e| matches!(e, TimerEvent::Tick { .. }))
-            .count();
-        assert_eq!(paused, 1, "expected 1 Paused event");
-        assert!(ticks_before_pause >= 2, "should have at least 2 ticks before pause");
-
-        // Resume and let the rest complete.
         handle.send(TimerCommand::Resume);
-        let events_after = collect_until_complete(&rx, Duration::from_secs(2));
-
-        assert!(
-            events_after
-                .iter()
-                .any(|e| matches!(e, TimerEvent::Resumed { .. })),
-            "expected Resumed event"
-        );
-        assert!(
-            events_after
-                .iter()
-                .any(|e| matches!(e, TimerEvent::Complete { .. })),
-            "expected Complete after resume"
-        );
+        let events = collect_until_complete(&rx, Duration::from_secs(2));
+        assert!(matches!(
+            events.first(),
+            Some(TimerEvent::Resumed { elapsed_secs }) if *elapsed_secs == paused
+        ));
+        assert!(matches!(
+            events.last(),
+            Some(TimerEvent::Complete { skipped: false })
+        ));
     }
 
     #[test]
@@ -580,63 +588,46 @@ mod tests {
         );
     }
 
+    fn assert_clamped_completion(rx: &Receiver<TimerEvent>, mut previous: u32) {
+        let events = collect_until_complete(rx, Duration::from_secs(2));
+        let [queued @ .., TimerEvent::Tick { elapsed_secs, total_secs }, TimerEvent::Complete { skipped: false }] =
+            events.as_slice()
+        else {
+            panic!("expected a final tick followed by completion, got {events:?}");
+        };
+        for event in queued {
+            match event {
+                TimerEvent::Tick { elapsed_secs, .. } => previous = *elapsed_secs,
+                event => panic!("unexpected event before clamped tick: {event:?}"),
+            }
+        }
+        assert_eq!(*total_secs, previous + 1);
+        assert!(elapsed_secs >= total_secs);
+    }
+
     #[test]
     fn prime_below_elapsed_while_running_does_not_complete_immediately() {
-        // If Prime fires with duration_secs < elapsed_secs while the timer is
-        // running, the engine must not complete on the very next tick — it
-        // should run at least one more tick first.
-        let (handle, rx) = spawn(10, TICK);
+        let (handle, rx) = spawn(300, TICK);
         handle.send(TimerCommand::Start);
-        // Let 5 ticks fire so elapsed_secs = 5.
-        std::thread::sleep(TICK * 5 + TICK / 2);
-        // Prime with duration below elapsed — without the clamp this would fire
-        // Complete on the very next tick.
+        let elapsed = wait_for_elapsed(&rx, 5);
         handle.send(TimerCommand::Prime { duration_secs: 2 });
-
-        let events = collect_until_complete(&rx, Duration::from_secs(2));
-        let ticks_after_prime: Vec<_> = events
-            .iter()
-            .filter(|e| matches!(e, TimerEvent::Tick { elapsed_secs, .. } if *elapsed_secs > 5))
-            .collect();
-        assert!(
-            !ticks_after_prime.is_empty(),
-            "at least one tick must fire after Prime before Complete"
-        );
-        assert!(
-            matches!(events.last(), Some(TimerEvent::Complete { .. })),
-            "timer must still complete after clamped Prime"
-        );
+        assert_clamped_completion(&rx, elapsed);
     }
 
     #[test]
     fn prime_below_elapsed_while_paused_does_not_complete_immediately_on_resume() {
-        // Same edge case in Paused phase: Prime with duration_secs < elapsed_secs
-        // must not cause immediate completion on the first tick after Resume.
-        let (handle, rx) = spawn(10, TICK);
+        let (handle, rx) = spawn(300, TICK);
         handle.send(TimerCommand::Start);
-        // Let 5 ticks fire, then pause.
-        std::thread::sleep(TICK * 5 + TICK / 2);
-        handle.send(TimerCommand::Pause);
-        std::thread::sleep(TICK); // let Paused event arrive
-        drain(&rx);
-
-        // Prime with duration below elapsed.
+        wait_for_elapsed(&rx, 5);
+        let paused = pause_and_wait(&handle, &rx);
+        assert!(paused >= 5);
         handle.send(TimerCommand::Prime { duration_secs: 2 });
         handle.send(TimerCommand::Resume);
-
-        let events = collect_until_complete(&rx, Duration::from_secs(2));
-        let ticks_after_resume: Vec<_> = events
-            .iter()
-            .filter(|e| matches!(e, TimerEvent::Tick { elapsed_secs, .. } if *elapsed_secs > 5))
-            .collect();
-        assert!(
-            !ticks_after_resume.is_empty(),
-            "at least one tick must fire after Resume before Complete"
-        );
-        assert!(
-            matches!(events.last(), Some(TimerEvent::Complete { .. })),
-            "timer must still complete after clamped Prime in Paused phase"
-        );
+        assert!(matches!(
+            rx.recv_timeout(Duration::from_secs(2)),
+            Ok(TimerEvent::Resumed { elapsed_secs }) if elapsed_secs == paused
+        ));
+        assert_clamped_completion(&rx, paused);
     }
 
     #[test]
