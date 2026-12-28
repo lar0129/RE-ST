@@ -2,6 +2,14 @@ name: Build macOS
 
 on:
   workflow_dispatch:
+    inputs:
+      runner:
+        description: macOS build host
+        type: choice
+        default: macos-26-intel
+        options:
+          - macos-26-intel
+          - macos-latest
   push:
     branches:
       - main
@@ -19,7 +27,7 @@ concurrency:
 jobs:
   build-macos:
     name: macOS Universal
-    runs-on: macos-latest
+    runs-on: ${{ inputs.runner || 'macos-26-intel' }}
     timeout-minutes: 60
 
     steps:
@@ -73,6 +81,8 @@ jobs:
             exit 1
           fi
 
+          executable=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app_path/Contents/Info.plist")
+          lipo -verify_arch arm64 x86_64 "$app_path/Contents/MacOS/$executable"
           ditto -c -k --sequesterRsrc --keepParent \
             "$app_path" 'dist/RE-ST-macOS-universal.app.zip'
           cp "$dmg_path" 'dist/RE-ST-macOS-universal.dmg'
